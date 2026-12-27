@@ -387,15 +387,37 @@ function seedSampleData() {
     SELECT id, user_id FROM campusfix_issues
   `);
 
-  const timetableCount = db.prepare('SELECT COUNT(*) AS count FROM studysync_timetable').get().count;
-  if (timetableCount === 0) {
-    const insertSlot = db.prepare(`
-      INSERT INTO studysync_timetable (user_id, day, start_time, end_time, subject, room)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    insertSlot.run(student.id, 'Monday', '09:00', '10:30', 'Data Structures', 'Room 101 - Lecture Hall');
-    insertSlot.run(student.id, 'Wednesday', '11:00', '13:00', 'Operating Systems Lab', 'CS Lab 204');
-    insertSlot.run(student.id, 'Friday', '14:00', '15:30', 'Linear Algebra', 'Room 205 - Tutorial');
+  const dailySchedule = [
+    { day: 'Sunday', s1: ['09:00', '10:30', 'Weekend Study Lab', 'CS Lab 204'], s2: ['12:00', '13:30', 'Project Prep', 'Room 205 - Tutorial'] },
+    { day: 'Monday', s1: ['09:00', '10:30', 'Data Structures', 'Room 101 - Lecture Hall'], s2: ['12:00', '13:30', 'Database Systems', 'CS Lab 204'] },
+    { day: 'Tuesday', s1: ['09:00', '10:30', 'Computer Networks', 'Room 101 - Lecture Hall'], s2: ['12:00', '13:30', 'Software Engineering', 'Room 205 - Tutorial'] },
+    { day: 'Wednesday', s1: ['09:00', '10:30', 'Operating Systems Lab', 'CS Lab 204'], s2: ['12:00', '13:30', 'Discrete Mathematics', 'Room 101 - Lecture Hall'] },
+    { day: 'Thursday', s1: ['09:00', '10:30', 'Web Technologies', 'CS Lab 204'], s2: ['12:00', '13:30', 'Probability & Stats', 'Room 205 - Tutorial'] },
+    { day: 'Friday', s1: ['09:00', '10:30', 'Linear Algebra', 'Room 205 - Tutorial'], s2: ['12:00', '13:30', 'Compiler Design', 'Room 101 - Lecture Hall'] },
+    { day: 'Saturday', s1: ['09:00', '10:30', 'Coding Practice', 'CS Lab 204'], s2: ['12:00', '13:30', 'Seminar Review', 'Seminar Hall A'] },
+  ];
+
+  const getDaySlots = db.prepare(
+    'SELECT start_time, end_time FROM studysync_timetable WHERE user_id = ? AND day = ?'
+  );
+  const insertSlot = db.prepare(`
+    INSERT INTO studysync_timetable (user_id, day, start_time, end_time, subject, room)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const item of dailySchedule) {
+    const existingSlots = getDaySlots.all(student.id, item.day);
+    if (existingSlots.length === 0) {
+      insertSlot.run(student.id, item.day, item.s1[0], item.s1[1], item.s1[2], item.s1[3]);
+      insertSlot.run(student.id, item.day, item.s2[0], item.s2[1], item.s2[2], item.s2[3]);
+    } else if (existingSlots.length === 1) {
+      const only = existingSlots[0];
+      if (only.start_time >= '11:00') {
+        insertSlot.run(student.id, item.day, '09:00', '10:30', item.s1[2], item.s1[3]);
+      } else {
+        insertSlot.run(student.id, item.day, '14:00', '15:30', item.s2[2], item.s2[3]);
+      }
+    }
   }
 
   const studyItemsCount = db.prepare('SELECT COUNT(*) AS count FROM studysync_items').get().count;
