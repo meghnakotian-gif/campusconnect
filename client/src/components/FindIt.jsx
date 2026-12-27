@@ -163,6 +163,7 @@ export default function FindIt({ user, apiRequest }) {
         </div>
       )}
 
+      {user.role !== 'admin' && (
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs">
         <div className="flex items-center gap-2 mb-4">
           <PlusCircle className="h-5 w-5 text-indigo-600" />
@@ -291,6 +292,7 @@ export default function FindIt({ user, apiRequest }) {
           </div>
         </form>
       </section>
+      )}
 
       <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
         <form

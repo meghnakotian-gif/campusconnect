@@ -4,7 +4,9 @@ import {
   Building2,
   CalendarDays,
   GraduationCap,
+  LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   PackageSearch,
   ShieldCheck,
@@ -20,6 +22,7 @@ import EventSphere from './components/EventSphere.jsx';
 import StudySync from './components/StudySync.jsx';
 import FreePeriodAssistant from './components/FreePeriodAssistant.jsx';
 import AdminStudents from './components/AdminStudents.jsx';
+import AdminOverview from './components/AdminOverview.jsx';
 
 const MODULES = [
   {
@@ -80,7 +83,8 @@ async function apiRequest(path, options = {}) {
   return data;
 }
 
-function AuthScreen({ onSuccess }) {
+function AuthScreen({ portal, onSuccess, onNavigate }) {
+  const isAdminPortal = portal === 'admin';
   const [mode, setMode] = useState('login');
   const [colleges, setColleges] = useState([]);
   const [collegeId, setCollegeId] = useState('');
@@ -112,11 +116,12 @@ function AuthScreen({ onSuccess }) {
     setError('');
     setLoading(true);
     try {
-      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const endpoint =
+        !isAdminPortal && mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const payload =
-        mode === 'login'
-          ? { email, password, collegeId: Number(collegeId) }
-          : { name, email, password, studentId, collegeId: Number(collegeId) };
+        !isAdminPortal && mode === 'register'
+          ? { name, email, password, studentId, collegeId: Number(collegeId) }
+          : { email, password, collegeId: Number(collegeId), portal };
       const data = await apiRequest(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -144,48 +149,77 @@ function AuthScreen({ onSuccess }) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+    <div
+      className={`min-h-screen flex items-center justify-center p-4 ${
+        isAdminPortal ? 'bg-slate-900' : 'bg-slate-100'
+      }`}
+    >
       <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="h-10 w-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
-            <GraduationCap className="h-6 w-6" />
+        <div className="flex items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-3">
+            <div
+              className={`h-10 w-10 rounded-xl text-white flex items-center justify-center ${
+                isAdminPortal ? 'bg-teal-600' : 'bg-indigo-600'
+              }`}
+            >
+              {isAdminPortal ? (
+                <ShieldCheck className="h-6 w-6" />
+              ) : (
+                <GraduationCap className="h-6 w-6" />
+              )}
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">
+                {isAdminPortal ? 'CampusConnect Admin' : 'CampusConnect'}
+              </h1>
+              <p className="text-xs text-slate-500">
+                {isAdminPortal ? 'College Administration Login' : 'Smart College Student Portal'}
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">CampusConnect</h1>
-            <p className="text-xs text-slate-500">Smart College Student Portal</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate(isAdminPortal ? '/' : '/admin')}
+            className={`text-xs font-semibold hover:underline ${
+              isAdminPortal ? 'text-teal-700' : 'text-indigo-600'
+            }`}
+          >
+            {isAdminPortal ? '← Student Portal' : 'Admin Login →'}
+          </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-6">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setError('');
-            }}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'login'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
-            className={`py-2 text-sm font-medium rounded-lg transition ${
-              mode === 'register'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Student Register
-          </button>
-        </div>
+        {!isAdminPortal && (
+          <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-6">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError('');
+              }}
+              className={`py-2 text-sm font-medium rounded-lg transition ${
+                mode === 'login'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+              className={`py-2 text-sm font-medium rounded-lg transition ${
+                mode === 'register'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Student Register
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
@@ -240,7 +274,7 @@ function AuthScreen({ onSuccess }) {
             )}
           </div>
 
-          {mode === 'register' && (
+          {!isAdminPortal && mode === 'register' && (
             <>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Full Name</label>
@@ -296,52 +330,69 @@ function AuthScreen({ onSuccess }) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
+            className={`w-full rounded-lg py-2.5 text-sm font-semibold text-white disabled:opacity-60 transition ${
+              isAdminPortal
+                ? 'bg-teal-600 hover:bg-teal-700'
+                : 'bg-indigo-600 hover:bg-indigo-700'
+            }`}
           >
             {loading
               ? 'Please wait...'
-              : mode === 'login'
-                ? 'Sign In to Portal'
-                : 'Create Student Account'}
+              : isAdminPortal
+                ? 'Sign In to Admin Portal'
+                : mode === 'login'
+                  ? 'Sign In to Portal'
+                  : 'Create Student Account'}
           </button>
         </form>
 
         <div className="mt-6 pt-5 border-t border-slate-200">
-          <p className="text-xs font-medium text-slate-500 mb-2">Quick Demo Logins</p>
-          <div className="grid grid-cols-2 gap-2">
+          <p className="text-xs font-medium text-slate-500 mb-2">
+            {isAdminPortal ? 'Demo College Admins' : 'Quick Demo Student'}
+          </p>
+          {isAdminPortal ? (
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => fillDemo('admin@srinivas.demo', 'Admin@123', 'srinivas')}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+              >
+                <div className="text-xs font-semibold text-slate-800">
+                  Srinivas Institute of Technology
+                </div>
+                <div className="text-[11px] text-slate-500">admin@srinivas.demo</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => fillDemo('admin@sahyadri.demo', 'Admin@123', 'sahyadri')}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+              >
+                <div className="text-xs font-semibold text-slate-800">
+                  Sahyadri College of Engineering and Management
+                </div>
+                <div className="text-[11px] text-slate-500">admin@sahyadri.demo</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => fillDemo('admin@stjoseph.demo', 'Admin@123', 'stjoseph')}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+              >
+                <div className="text-xs font-semibold text-slate-800">
+                  St Joseph Engineering College
+                </div>
+                <div className="text-[11px] text-slate-500">admin@stjoseph.demo</div>
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
               onClick={() => fillDemo('student@campus.edu', 'Student@123', 'srinivas')}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
             >
-              <div className="text-xs font-semibold text-slate-800">Demo Student</div>
-              <div className="text-[11px] text-slate-500 truncate">student@campus.edu</div>
+              <div className="text-xs font-semibold text-slate-800">Demo Student (Srinivas)</div>
+              <div className="text-[11px] text-slate-500">student@campus.edu</div>
             </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('admin@srinivas.demo', 'Admin@123', 'srinivas')}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
-            >
-              <div className="text-xs font-semibold text-slate-800">Srinivas Admin</div>
-              <div className="text-[11px] text-slate-500 truncate">admin@srinivas.demo</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('admin@sahyadri.demo', 'Admin@123', 'sahyadri')}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
-            >
-              <div className="text-xs font-semibold text-slate-800">Sahyadri Admin</div>
-              <div className="text-[11px] text-slate-500 truncate">admin@sahyadri.demo</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('admin@stjoseph.demo', 'Admin@123', 'stjoseph')}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
-            >
-              <div className="text-xs font-semibold text-slate-800">St Joseph Admin</div>
-              <div className="text-[11px] text-slate-500 truncate">admin@stjoseph.demo</div>
-            </button>
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -668,9 +719,164 @@ function Dashboard({ user, onLogout }) {
   );
 }
 
+const ADMIN_TABS = [
+  { id: 'overview', name: 'Overview', icon: LayoutDashboard },
+  { id: 'students', name: 'Students', icon: Users },
+  { id: 'campusfix', name: 'CampusFix', icon: Wrench },
+  { id: 'classscout', name: 'ClassScout', icon: Building2 },
+  { id: 'findit', name: 'FindIt', icon: PackageSearch },
+  { id: 'eventsphere', name: 'EventSphere', icon: CalendarDays },
+  { id: 'announcements', name: 'Announcements', icon: Megaphone },
+];
+
+function AdminDashboard({ user, onLogout }) {
+  const [activeId, setActiveId] = useState('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const activeTab = ADMIN_TABS.find((t) => t.id === activeId) || ADMIN_TABS[0];
+
+  return (
+    <div className="min-h-screen flex bg-slate-100">
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-20 bg-slate-900/50 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-30 w-64 bg-slate-900 text-slate-100 flex flex-col transition-transform lg:static lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-lg bg-teal-600 text-white flex items-center justify-center">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white leading-tight">CampusConnect</div>
+              <div className="text-[11px] text-teal-400">Admin Portal</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-slate-400 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Management
+          </div>
+          {ADMIN_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = tab.id === activeId;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveId(tab.id);
+                  setSidebarOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  isActive
+                    ? 'bg-teal-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{tab.name}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-slate-800">
+          <div className="rounded-xl bg-slate-800 p-3 mb-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-white truncate">{user.name}</span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-teal-500/20 text-teal-300 px-2 py-0.5 text-[11px] font-semibold uppercase">
+                admin
+              </span>
+            </div>
+            <div className="text-xs text-slate-400 truncate mt-0.5">{user.email}</div>
+            {user.college_name && (
+              <div className="text-[11px] text-teal-400 truncate mt-1">{user.college_name}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700 py-2 text-sm font-medium text-slate-200 hover:bg-slate-800 transition"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </button>
+        </div>
+      </aside>
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div>
+              <h2 className="text-base sm:text-lg font-semibold text-slate-900">
+                {activeTab.name}
+              </h2>
+              <p className="text-xs text-teal-700 font-medium hidden sm:block">
+                {user.college_name}
+              </p>
+            </div>
+          </div>
+          <div className="text-xs text-slate-500">
+            Admin: <span className="font-semibold text-slate-800">{user.name}</span>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-5xl w-full mx-auto space-y-6">
+          {activeId === 'overview' && (
+            <AdminOverview user={user} apiRequest={apiRequest} onNavigate={setActiveId} />
+          )}
+          {activeId === 'students' && <AdminStudents apiRequest={apiRequest} />}
+          {activeId === 'campusfix' && <CampusFix user={user} apiRequest={apiRequest} />}
+          {activeId === 'classscout' && <ClassScout user={user} apiRequest={apiRequest} />}
+          {activeId === 'findit' && <FindIt user={user} apiRequest={apiRequest} />}
+          {activeId === 'eventsphere' && <EventSphere user={user} apiRequest={apiRequest} />}
+          {activeId === 'announcements' && <StudySync user={user} apiRequest={apiRequest} />}
+        </main>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(true);
+  const [pathname, setPathname] = useState(() => window.location.pathname);
+
+  useEffect(() => {
+    const onPop = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  function navigate(path) {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+      setPathname(path);
+    }
+  }
 
   useEffect(() => {
     const token = localStorage.getItem('cc_token');
@@ -698,7 +904,12 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthScreen onSuccess={setUser} />;
+    const portal = pathname === '/admin' ? 'admin' : 'student';
+    return <AuthScreen portal={portal} onSuccess={setUser} onNavigate={navigate} />;
+  }
+
+  if (user.role === 'admin') {
+    return <AdminDashboard user={user} onLogout={handleLogout} />;
   }
 
   if (user.role === 'student' && !user.college_id) {

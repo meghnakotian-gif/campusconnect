@@ -114,6 +114,7 @@ app.post('/api/auth/login', (req, res) => {
   const email = (req.body?.email || '').trim().toLowerCase();
   const password = req.body?.password || '';
   const collegeId = Number(req.body?.collegeId);
+  const portal = (req.body?.portal || '').trim().toLowerCase();
 
   if (!collegeId) {
     return res.status(400).json({ error: 'Please select your college' });
@@ -125,6 +126,13 @@ app.post('/api/auth/login', (req, res) => {
   const record = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!record || !bcrypt.compareSync(password, record.password_hash)) {
     return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  if (portal === 'student' && record.role !== 'student') {
+    return res.status(403).json({ error: 'Please use the Admin Login page (/admin) for administrator accounts' });
+  }
+  if (portal === 'admin' && record.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied. Student accounts cannot sign in on the Admin portal' });
   }
 
   if (record.college_id !== null && Number(record.college_id) !== collegeId) {
@@ -195,6 +203,24 @@ app.get('/api/admin/students', authenticate, requireCollege, requireRole('admin'
     )
     .all(req.user.college_id);
   res.json({ students });
+});
+
+app.get('/api/admin/overview', authenticate, requireCollege, requireRole('admin'), (req, res) => {
+  const cid = req.user.college_id;
+  const studentsLoggedIn = db
+    .prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'student' AND college_id = ? AND last_login IS NOT NULL")
+    .get(cid).count;
+  const openComplaints = db
+    .prepare("SELECT COUNT(*) AS count FROM campusfix_issues WHERE college_id = ? AND status != 'Resolved'")
+    .get(cid).count;
+  const pendingRoomRequests = db
+    .prepare("SELECT COUNT(*) AS count FROM room_requests WHERE college_id = ? AND status = 'Pending'")
+    .get(cid).count;
+  const eventsCount = db
+    .prepare('SELECT COUNT(*) AS count FROM events WHERE college_id = ?')
+    .get(cid).count;
+
+  res.json({ studentsLoggedIn, openComplaints, pendingRoomRequests, eventsCount });
 });
 
 // Shared Rooms & Labs (used by both CampusFix and ClassScout)

@@ -610,7 +610,7 @@ function seedExtraColleges() {
 
 seedExtraColleges();
 
-// Ensure floor values and 101-103, 201-203, 301-303 rooms exist for every college
+// Ensure floor values and college-specific room names (SIT-101..303, SCEM-A101..A303, SJEC-B101..B303)
 function seedCollegeFloorRooms() {
   // Set suitable floors on existing labs/rooms
   db.exec(`
@@ -620,9 +620,54 @@ function seedCollegeFloorRooms() {
   `);
 
   const colleges = [
-    { code: 'srinivas', prefix: 'Room', building: 'Academic Block A' },
-    { code: 'sahyadri', prefix: 'Sahyadri Room', building: 'Academic Wing' },
-    { code: 'stjoseph', prefix: 'SJEC Room', building: 'Academic Block II' },
+    {
+      code: 'srinivas',
+      prefix: 'SIT-',
+      building: 'Academic Block A',
+      legacy: {
+        '101': ['Room 101 - Lecture Hall', 'Room 101'],
+        '102': ['Room 102'],
+        '103': ['Room 103'],
+        '201': ['Room 201'],
+        '202': ['Room 202'],
+        '203': ['Room 203'],
+        '301': ['Room 301'],
+        '302': ['Room 302'],
+        '303': ['Room 303'],
+      },
+    },
+    {
+      code: 'sahyadri',
+      prefix: 'SCEM-A',
+      building: 'Academic Wing',
+      legacy: {
+        '101': ['Sahyadri Room 101'],
+        '102': ['Sahyadri Room 102'],
+        '103': ['Sahyadri Room 103'],
+        '201': ['Sahyadri Room 201'],
+        '202': ['Sahyadri Room 202'],
+        '203': ['Sahyadri Room 203'],
+        '301': ['Sahyadri Room 301'],
+        '302': ['Sahyadri Room 302'],
+        '303': ['Sahyadri Room 303'],
+      },
+    },
+    {
+      code: 'stjoseph',
+      prefix: 'SJEC-B',
+      building: 'Academic Block II',
+      legacy: {
+        '101': ['SJEC Room 101'],
+        '102': ['SJEC Room 102'],
+        '103': ['SJEC Room 103'],
+        '201': ['SJEC Room 201'],
+        '202': ['SJEC Room 202'],
+        '203': ['SJEC Room 203'],
+        '301': ['SJEC Room 301'],
+        '302': ['SJEC Room 302'],
+        '303': ['SJEC Room 303'],
+      },
+    },
   ];
 
   const floors = [
@@ -631,9 +676,9 @@ function seedCollegeFloorRooms() {
     { floor: 'Third Floor', nums: ['301', '302', '303'], facilities: ['Projector', 'AC', 'Whiteboard'] },
   ];
 
-  const checkExisting = db.prepare(
-    'SELECT id FROM rooms WHERE college_id = ? AND name LIKE ?'
-  );
+  const findByName = db.prepare('SELECT id FROM rooms WHERE college_id = ? AND name = ?');
+  const renameRoom = db.prepare('UPDATE rooms SET name = ?, floor = ? WHERE id = ?');
+  const syncIssueLoc = db.prepare('UPDATE campusfix_issues SET location = ? WHERE room_id = ?');
   const insertRoom = db.prepare(`
     INSERT OR IGNORE INTO rooms (name, building, type, capacity, facilities, availability, college_id, floor)
     VALUES (?, ?, 'Classroom', 60, ?, 'Available', ?, ?)
@@ -645,10 +690,23 @@ function seedCollegeFloorRooms() {
 
     for (const fl of floors) {
       for (const num of fl.nums) {
-        const exists = checkExisting.get(college.id, `%${num}%`);
-        if (!exists) {
+        const targetName = `${col.prefix}${num}`;
+        const alreadyTarget = findByName.get(college.id, targetName);
+        if (alreadyTarget) continue;
+
+        let renamed = false;
+        for (const oldName of col.legacy[num] || []) {
+          const oldRow = findByName.get(college.id, oldName);
+          if (oldRow) {
+            renameRoom.run(targetName, fl.floor, oldRow.id);
+            syncIssueLoc.run(targetName, oldRow.id);
+            renamed = true;
+            break;
+          }
+        }
+        if (!renamed) {
           insertRoom.run(
-            `${col.prefix} ${num}`,
+            targetName,
             col.building,
             JSON.stringify(fl.facilities),
             college.id,

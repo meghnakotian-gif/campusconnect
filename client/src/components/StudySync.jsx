@@ -284,6 +284,8 @@ export default function StudySync({ user, apiRequest }) {
         )}
       </section>
 
+      {user.role !== 'admin' && (
+      <>
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4">
         <div className="flex items-center gap-2">
           <CalendarClock className="h-5 w-5 text-indigo-600" />
@@ -573,6 +575,8 @@ export default function StudySync({ user, apiRequest }) {
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 }
