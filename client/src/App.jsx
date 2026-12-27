@@ -17,6 +17,7 @@ import ClassScout from './components/ClassScout.jsx';
 import FindIt from './components/FindIt.jsx';
 import EventSphere from './components/EventSphere.jsx';
 import StudySync from './components/StudySync.jsx';
+import FreePeriodAssistant from './components/FreePeriodAssistant.jsx';
 
 const MODULES = [
   {
@@ -393,6 +394,7 @@ function Dashboard({ user, onLogout }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-5xl w-full mx-auto space-y-6">
+          {user.role === 'student' && <FreePeriodAssistant apiRequest={apiRequest} />}
           {activeModule.id === 'campusfix' ? (
             <CampusFix user={user} apiRequest={apiRequest} />
           ) : activeModule.id === 'classscout' ? (

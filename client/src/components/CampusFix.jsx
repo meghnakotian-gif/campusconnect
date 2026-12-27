@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, PlusCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, PlusCircle, ThumbsUp } from 'lucide-react';
 
 const CATEGORIES = [
   'Electrical',
@@ -14,6 +14,12 @@ const STATUS_STYLES = {
   Pending: 'bg-amber-50 text-amber-700 border-amber-200',
   'In Progress': 'bg-sky-50 text-sky-700 border-sky-200',
   Resolved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+};
+
+const PRIORITY_STYLES = {
+  High: 'bg-red-50 text-red-700 border-red-200',
+  Medium: 'bg-amber-50 text-amber-700 border-amber-200',
+  Low: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
 export default function CampusFix({ user, apiRequest }) {
@@ -90,6 +96,28 @@ export default function CampusFix({ user, apiRequest }) {
       setError(err.message);
     }
   }
+
+  async function handleMeToo(issueId) {
+    setError('');
+    try {
+      const data = await apiRequest(`/api/issues/${issueId}/support`, {
+        method: 'POST',
+      });
+      setIssues((prev) => prev.map((item) => (item.id === issueId ? data.issue : item)));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  const matchingUnresolved =
+    selectedRoomId && selectedRoomId !== 'custom'
+      ? issues.find(
+          (i) =>
+            i.room_id === Number(selectedRoomId) &&
+            i.category === category &&
+            i.status !== 'Resolved'
+        )
+      : null;
 
   return (
     <div className="space-y-6">
@@ -168,14 +196,32 @@ export default function CampusFix({ user, apiRequest }) {
               />
             </div>
 
-            <div className="sm:col-span-2 flex justify-end">
-              <button
-                type="submit"
-                disabled={submitting}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
-              >
-                {submitting ? 'Submitting...' : 'Submit Issue'}
-              </button>
+            <div className="sm:col-span-2 flex flex-col gap-3">
+              {matchingUnresolved && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="text-xs text-amber-900">
+                    <strong>Similar unresolved issue exists:</strong> "{matchingUnresolved.description}" ({matchingUnresolved.supporter_count} {matchingUnresolved.supporter_count === 1 ? 'supporter' : 'supporters'})
+                  </div>
+                  <button
+                    type="button"
+                    disabled={matchingUnresolved.has_supported}
+                    onClick={() => handleMeToo(matchingUnresolved.id)}
+                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 transition"
+                  >
+                    <ThumbsUp className="h-3.5 w-3.5" />
+                    {matchingUnresolved.has_supported ? 'Supported' : 'Me Too'}
+                  </button>
+                </div>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submitting || Boolean(matchingUnresolved)}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
+                >
+                  {submitting ? 'Submitting...' : 'Submit Issue'}
+                </button>
+              </div>
             </div>
           </form>
         </section>
@@ -229,6 +275,13 @@ export default function CampusFix({ user, apiRequest }) {
                       )}
                       {issue.status}
                     </span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-xs font-medium ${
+                        PRIORITY_STYLES[issue.priority] || 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {issue.priority} Priority ({issue.supporter_count || 1})
+                    </span>
                   </div>
                   <p className="text-sm text-slate-600">{issue.description}</p>
                   <div className="text-xs text-slate-400">
@@ -239,20 +292,34 @@ export default function CampusFix({ user, apiRequest }) {
                   </div>
                 </div>
 
-                {user.role === 'admin' && (
-                  <div className="shrink-0">
-                    <label className="sr-only">Issue status</label>
-                    <select
-                      value={issue.status}
-                      onChange={(e) => handleStatusChange(issue.id, e.target.value)}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                <div className="flex items-center gap-2 shrink-0">
+                  {user.role === 'student' && issue.status !== 'Resolved' && (
+                    <button
+                      type="button"
+                      disabled={issue.has_supported}
+                      onClick={() => handleMeToo(issue.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
                     >
-                      <option value="Pending">Pending</option>
-                      <option value="In Progress">In Progress</option>
-                      <option value="Resolved">Resolved</option>
-                    </select>
-                  </div>
-                )}
+                      <ThumbsUp className="h-3.5 w-3.5" />
+                      {issue.has_supported ? 'Supported' : 'Me Too'}
+                    </button>
+                  )}
+
+                  {user.role === 'admin' && (
+                    <div>
+                      <label className="sr-only">Issue status</label>
+                      <select
+                        value={issue.status}
+                        onChange={(e) => handleStatusChange(issue.id, e.target.value)}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="Pending">Pending</option>
+                        <option value="In Progress">In Progress</option>
+                        <option value="Resolved">Resolved</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
           </div>

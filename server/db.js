@@ -70,6 +70,8 @@ db.exec(`
     title TEXT NOT NULL,
     description TEXT NOT NULL,
     event_date TEXT NOT NULL,
+    start_time TEXT DEFAULT '10:00',
+    end_time TEXT DEFAULT '12:00',
     venue TEXT NOT NULL,
     category TEXT NOT NULL,
     update_note TEXT DEFAULT '',
@@ -112,7 +114,24 @@ db.exec(`
     message TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS campusfix_supporters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id INTEGER NOT NULL REFERENCES campusfix_issues(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(issue_id, user_id)
+  );
 `);
+
+// Safe migration for existing events table without start_time/end_time
+const eventCols = db.prepare('PRAGMA table_info(events)').all().map((c) => c.name);
+if (!eventCols.includes('start_time')) {
+  db.exec("ALTER TABLE events ADD COLUMN start_time TEXT DEFAULT '10:00'");
+}
+if (!eventCols.includes('end_time')) {
+  db.exec("ALTER TABLE events ADD COLUMN end_time TEXT DEFAULT '12:00'");
+}
 
 function seedDemoUsers() {
   const insert = db.prepare(`
@@ -322,13 +341,15 @@ function seedSampleData() {
   const eventCount = db.prepare('SELECT COUNT(*) AS count FROM events').get().count;
   if (eventCount === 0) {
     const insertEvent = db.prepare(`
-      INSERT INTO events (title, description, event_date, venue, category, update_note)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO events (title, description, event_date, start_time, end_time, venue, category, update_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const ev1 = insertEvent.run(
       'Winter Hackathon 2027',
       '24-hour campus coding sprint building smart campus tools.',
       '2027-01-15',
+      '09:00',
+      '17:00',
       'Seminar Hall A',
       'Tech',
       'Team size limit is 4 members. Bring your student ID.'
@@ -337,6 +358,8 @@ function seedSampleData() {
       'AI & Cloud Workshop',
       'Hands-on session on deploying full-stack apps and ML APIs.',
       '2027-01-20',
+      '11:00',
+      '13:00',
       'CS Lab 204',
       'Workshop',
       ''
@@ -345,6 +368,8 @@ function seedSampleData() {
       'Annual Cultural Night',
       'Music, dance, and drama performances by student clubs.',
       '2027-02-02',
+      '17:00',
+      '20:00',
       'Main Auditorium',
       'Cultural',
       ''
@@ -355,6 +380,12 @@ function seedSampleData() {
       student.id
     );
   }
+
+  // Ensure every existing CampusFix issue has its original reporter in campusfix_supporters
+  db.exec(`
+    INSERT OR IGNORE INTO campusfix_supporters (issue_id, user_id)
+    SELECT id, user_id FROM campusfix_issues
+  `);
 
   const timetableCount = db.prepare('SELECT COUNT(*) AS count FROM studysync_timetable').get().count;
   if (timetableCount === 0) {

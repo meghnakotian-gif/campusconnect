@@ -12,6 +12,8 @@ export default function EventSphere({ user, apiRequest }) {
   const [editingId, setEditingId] = useState(null);
   const [title, setTitle] = useState('');
   const [eventDate, setEventDate] = useState('2027-01-25');
+  const [startTime, setStartTime] = useState('10:00');
+  const [endTime, setEndTime] = useState('12:00');
   const [venue, setVenue] = useState('');
   const [category, setCategory] = useState(EVENT_CATEGORIES[0]);
   const [description, setDescription] = useState('');
@@ -39,6 +41,8 @@ export default function EventSphere({ user, apiRequest }) {
     setEditingId(null);
     setTitle('');
     setEventDate('2027-01-25');
+    setStartTime('10:00');
+    setEndTime('12:00');
     setVenue('');
     setCategory(EVENT_CATEGORIES[0]);
     setDescription('');
@@ -49,6 +53,8 @@ export default function EventSphere({ user, apiRequest }) {
     setEditingId(ev.id);
     setTitle(ev.title);
     setEventDate(ev.event_date);
+    setStartTime(ev.start_time || '10:00');
+    setEndTime(ev.end_time || '12:00');
     setVenue(ev.venue);
     setCategory(ev.category);
     setDescription(ev.description);
@@ -60,7 +66,7 @@ export default function EventSphere({ user, apiRequest }) {
     setError('');
     setSaving(true);
     try {
-      const payload = { title, eventDate, venue, category, description, updateNote };
+      const payload = { title, eventDate, startTime, endTime, venue, category, description, updateNote };
       if (editingId) {
         await apiRequest(`/api/events/${editingId}`, {
           method: 'PUT',
@@ -170,6 +176,29 @@ export default function EventSphere({ user, apiRequest }) {
                 onChange={(e) => setEventDate(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Start Time</label>
+                <input
+                  type="time"
+                  required
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">End Time</label>
+                <input
+                  type="time"
+                  required
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
             </div>
 
             <div>
@@ -282,7 +311,7 @@ export default function EventSphere({ user, apiRequest }) {
                 <div className="flex flex-wrap gap-3 text-xs text-slate-500">
                   <span className="inline-flex items-center gap-1">
                     <CalendarDays className="h-3.5 w-3.5 text-slate-400" />
-                    {ev.event_date}
+                    {ev.event_date} ({ev.start_time || '10:00'}–{ev.end_time || '12:00'})
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <MapPin className="h-3.5 w-3.5 text-slate-400" />

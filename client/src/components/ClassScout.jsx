@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, Search, Users, X } from 'lucide-react';
+import { AlertTriangle, Calendar, Check, Search, Users, X } from 'lucide-react';
 
 const FACILITIES = ['Projector', 'AC', 'Computers', 'Lab Benches', 'Whiteboard', 'Audio System'];
 
@@ -298,6 +298,17 @@ export default function ClassScout({ user, apiRequest }) {
                     </span>
                   ))}
                 </div>
+
+                {room.unresolved_issues_count > 0 && (
+                  <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-xs text-amber-800 flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    <span>
+                      {room.unresolved_issues_count} unresolved CampusFix{' '}
+                      {room.unresolved_issues_count === 1 ? 'issue' : 'issues'} (
+                      {room.unresolved_issue_categories.join(', ')})
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">

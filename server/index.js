@@ -114,7 +114,17 @@ app.get('/api/admin/users', authenticate, requireRole('admin'), (_req, res) => {
 
 // Shared Rooms & Labs (used by both CampusFix and ClassScout)
 function parseRoom(row) {
-  return { ...row, facilities: JSON.parse(row.facilities || '[]') };
+  const unresolved = db
+    .prepare(
+      "SELECT id, category, status FROM campusfix_issues WHERE room_id = ? AND status != 'Resolved'"
+    )
+    .all(row.id);
+  return {
+    ...row,
+    facilities: JSON.parse(row.facilities || '[]'),
+    unresolved_issues_count: unresolved.length,
+    unresolved_issue_categories: [...new Set(unresolved.map((u) => u.category))],
+  };
 }
 
 app.get('/api/rooms', authenticate, (req, res) => {
@@ -162,19 +172,51 @@ app.patch('/api/rooms/:id/availability', authenticate, requireRole('admin'), (re
   res.json({ room: parseRoom(updated) });
 });
 
-// CampusFix: Issue reporting & status tracking
-app.get('/api/issues', authenticate, (req, res) => {
-  const baseQuery = `
-    SELECT i.*, u.name AS reporter_name, u.email AS reporter_email
-    FROM campusfix_issues i
-    JOIN users u ON u.id = i.user_id
-  `;
-  const issues =
-    req.user.role === 'admin'
-      ? db.prepare(`${baseQuery} ORDER BY i.id DESC`).all()
-      : db.prepare(`${baseQuery} WHERE i.user_id = ? ORDER BY i.id DESC`).all(req.user.id);
+// CampusFix: Issue reporting, "Me Too" deduplication & priority, status tracking
+function computePriority(supporterCount) {
+  if (supporterCount >= 3) return 'High';
+  if (supporterCount === 2) return 'Medium';
+  return 'Low';
+}
 
-  res.json({ issues });
+function getIssueWithSupport(issueId, userId) {
+  const row = db
+    .prepare(
+      `SELECT i.*, u.name AS reporter_name, u.email AS reporter_email,
+              (SELECT COUNT(*) FROM campusfix_supporters s WHERE s.issue_id = i.id) AS supporter_count,
+              EXISTS(SELECT 1 FROM campusfix_supporters s WHERE s.issue_id = i.id AND s.user_id = ?) AS has_supported
+       FROM campusfix_issues i
+       JOIN users u ON u.id = i.user_id
+       WHERE i.id = ?`
+    )
+    .get(userId, issueId);
+  if (!row) return null;
+  return {
+    ...row,
+    has_supported: Boolean(row.has_supported),
+    priority: computePriority(row.supporter_count),
+  };
+}
+
+app.get('/api/issues', authenticate, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT i.*, u.name AS reporter_name, u.email AS reporter_email,
+              (SELECT COUNT(*) FROM campusfix_supporters s WHERE s.issue_id = i.id) AS supporter_count,
+              EXISTS(SELECT 1 FROM campusfix_supporters s WHERE s.issue_id = i.id AND s.user_id = ?) AS has_supported
+       FROM campusfix_issues i
+       JOIN users u ON u.id = i.user_id
+       ORDER BY (i.status != 'Resolved') DESC, supporter_count DESC, i.id DESC`
+    )
+    .all(req.user.id);
+
+  res.json({
+    issues: rows.map((row) => ({
+      ...row,
+      has_supported: Boolean(row.has_supported),
+      priority: computePriority(row.supporter_count),
+    })),
+  });
 });
 
 app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res) => {
@@ -189,6 +231,19 @@ app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res
       return res.status(400).json({ error: 'Selected room does not exist' });
     }
     location = room.name;
+
+    const existing = db
+      .prepare(
+        "SELECT id FROM campusfix_issues WHERE room_id = ? AND category = ? AND status != 'Resolved' LIMIT 1"
+      )
+      .get(roomId, category);
+    if (existing) {
+      return res.status(409).json({
+        duplicate: true,
+        existingIssue: getIssueWithSupport(existing.id, req.user.id),
+        error: 'An unresolved issue for this room and category already exists. Use "Me Too" instead.',
+      });
+    }
   }
 
   if (!category || !location || !description) {
@@ -202,16 +257,32 @@ app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res
     )
     .run(req.user.id, category, roomId, location, description);
 
-  const issue = db
-    .prepare(
-      `SELECT i.*, u.name AS reporter_name, u.email AS reporter_email
-       FROM campusfix_issues i
-       JOIN users u ON u.id = i.user_id
-       WHERE i.id = ?`
-    )
-    .get(result.lastInsertRowid);
+  db.prepare('INSERT OR IGNORE INTO campusfix_supporters (issue_id, user_id) VALUES (?, ?)').run(
+    result.lastInsertRowid,
+    req.user.id
+  );
 
-  res.status(201).json({ issue });
+  res.status(201).json({ issue: getIssueWithSupport(result.lastInsertRowid, req.user.id) });
+});
+
+app.post('/api/issues/:id/support', authenticate, (req, res) => {
+  const issue = db.prepare('SELECT id, status FROM campusfix_issues WHERE id = ?').get(req.params.id);
+  if (!issue) {
+    return res.status(404).json({ error: 'Issue not found' });
+  }
+  if (issue.status === 'Resolved') {
+    return res.status(400).json({ error: 'Cannot support a resolved issue' });
+  }
+
+  const info = db
+    .prepare('INSERT OR IGNORE INTO campusfix_supporters (issue_id, user_id) VALUES (?, ?)')
+    .run(req.params.id, req.user.id);
+
+  if (info.changes === 0) {
+    return res.status(409).json({ error: 'You have already supported this issue' });
+  }
+
+  res.json({ issue: getIssueWithSupport(req.params.id, req.user.id) });
 });
 
 app.patch('/api/issues/:id/status', authenticate, requireRole('admin'), (req, res) => {
@@ -229,16 +300,7 @@ app.patch('/api/issues/:id/status', authenticate, requireRole('admin'), (req, re
     return res.status(404).json({ error: 'Issue not found' });
   }
 
-  const issue = db
-    .prepare(
-      `SELECT i.*, u.name AS reporter_name, u.email AS reporter_email
-       FROM campusfix_issues i
-       JOIN users u ON u.id = i.user_id
-       WHERE i.id = ?`
-    )
-    .get(req.params.id);
-
-  res.json({ issue });
+  res.json({ issue: getIssueWithSupport(req.params.id, req.user.id) });
 });
 
 // ClassScout: Room booking requests
@@ -488,6 +550,8 @@ app.post('/api/events', authenticate, requireRole('admin'), (req, res) => {
   const title = (req.body?.title || '').trim();
   const description = (req.body?.description || '').trim();
   const eventDate = (req.body?.eventDate || '').trim();
+  const startTime = (req.body?.startTime || '').trim() || '10:00';
+  const endTime = (req.body?.endTime || '').trim() || '12:00';
   const venue = (req.body?.venue || '').trim();
   const category = (req.body?.category || '').trim() || 'Tech';
   const updateNote = (req.body?.updateNote || '').trim();
@@ -498,10 +562,10 @@ app.post('/api/events', authenticate, requireRole('admin'), (req, res) => {
 
   const result = db
     .prepare(
-      `INSERT INTO events (title, description, event_date, venue, category, update_note)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO events (title, description, event_date, start_time, end_time, venue, category, update_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(title, description, eventDate, venue, category, updateNote);
+    .run(title, description, eventDate, startTime, endTime, venue, category, updateNote);
 
   const event = db.prepare('SELECT * FROM events WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ event: { ...event, registration_count: 0, is_registered: false } });
@@ -511,6 +575,8 @@ app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
   const title = (req.body?.title || '').trim();
   const description = (req.body?.description || '').trim();
   const eventDate = (req.body?.eventDate || '').trim();
+  const startTime = (req.body?.startTime || '').trim() || '10:00';
+  const endTime = (req.body?.endTime || '').trim() || '12:00';
   const venue = (req.body?.venue || '').trim();
   const category = (req.body?.category || '').trim() || 'Tech';
   const updateNote = (req.body?.updateNote || '').trim();
@@ -522,10 +588,10 @@ app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
   const info = db
     .prepare(
       `UPDATE events
-       SET title = ?, description = ?, event_date = ?, venue = ?, category = ?, update_note = ?
+       SET title = ?, description = ?, event_date = ?, start_time = ?, end_time = ?, venue = ?, category = ?, update_note = ?
        WHERE id = ?`
     )
-    .run(title, description, eventDate, venue, category, updateNote, req.params.id);
+    .run(title, description, eventDate, startTime, endTime, venue, category, updateNote, req.params.id);
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Event not found' });
@@ -685,6 +751,75 @@ app.delete('/api/announcements/:id', authenticate, requireRole('admin'), (req, r
     return res.status(404).json({ error: 'Announcement not found' });
   }
   res.json({ deleted: true });
+});
+
+// Free Period Assistant (rule-based gap detection + suggestions)
+function toMinutes(hhmm) {
+  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+app.get('/api/assistant/free-periods', authenticate, (req, res) => {
+  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const now = new Date();
+  const day = (req.query.day || weekdays[now.getDay()]).trim();
+  const date =
+    (req.query.date || '').trim() ||
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  const classes = db
+    .prepare(
+      'SELECT * FROM studysync_timetable WHERE user_id = ? AND day = ? ORDER BY start_time ASC'
+    )
+    .all(req.user.id, day);
+
+  const gaps = [];
+  for (let i = 0; i < classes.length - 1; i++) {
+    const endMins = toMinutes(classes[i].end_time);
+    const nextStartMins = toMinutes(classes[i + 1].start_time);
+    if (nextStartMins - endMins >= 15) {
+      gaps.push({
+        start_time: classes[i].end_time,
+        end_time: classes[i + 1].start_time,
+        duration_minutes: nextStartMins - endMins,
+        after_subject: classes[i].subject,
+        before_subject: classes[i + 1].subject,
+      });
+    }
+  }
+
+  const availableRooms = db
+    .prepare("SELECT * FROM rooms WHERE availability = 'Available' ORDER BY name ASC")
+    .all()
+    .map(parseRoom);
+
+  const pendingAssignments = db
+    .prepare(
+      "SELECT * FROM studysync_items WHERE user_id = ? AND item_type = 'assignment' AND completed = 0 ORDER BY due_date ASC"
+    )
+    .all(req.user.id);
+
+  const dayEvents = db
+    .prepare('SELECT * FROM events WHERE event_date = ? ORDER BY start_time ASC')
+    .all(date);
+
+  const suggestions = gaps.map((gap) => {
+    const gapStart = toMinutes(gap.start_time);
+    const gapEnd = toMinutes(gap.end_time);
+    const matchingEvents = dayEvents.filter((ev) => {
+      const evStart = toMinutes(ev.start_time || '00:00');
+      const evEnd = toMinutes(ev.end_time || '23:59');
+      return evStart < gapEnd && evEnd > gapStart;
+    });
+    return {
+      ...gap,
+      available_rooms: availableRooms,
+      pending_assignments: pendingAssignments,
+      events: matchingEvents,
+    };
+  });
+
+  res.json({ day, date, classes_count: classes.length, gaps: suggestions });
 });
 
 app.listen(PORT, () => {
