@@ -51,6 +51,67 @@ db.exec(`
     status TEXT NOT NULL CHECK (status IN ('Pending', 'Approved', 'Rejected')) DEFAULT 'Pending',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS findit_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL CHECK (type IN ('lost', 'found')),
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    location TEXT NOT NULL,
+    photo_url TEXT,
+    status TEXT NOT NULL CHECK (status IN ('Open', 'Claimed', 'Closed')) DEFAULT 'Open',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    venue TEXT NOT NULL,
+    category TEXT NOT NULL,
+    update_note TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS event_registrations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(event_id, user_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS studysync_timetable (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    day TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    room TEXT DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS studysync_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    item_type TEXT NOT NULL CHECK (item_type IN ('assignment', 'exam', 'task')),
+    title TEXT NOT NULL,
+    subject TEXT DEFAULT '',
+    due_date TEXT DEFAULT '',
+    completed INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS academic_announcements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 function seedDemoUsers() {
@@ -210,6 +271,129 @@ function seedSampleData() {
         'Approved'
       );
     }
+  }
+
+  const admin = db.prepare('SELECT id FROM users WHERE email = ?').get('admin@campus.edu');
+
+  const findItCount = db.prepare('SELECT COUNT(*) AS count FROM findit_items').get().count;
+  if (findItCount === 0) {
+    const insertFindIt = db.prepare(`
+      INSERT INTO findit_items (user_id, type, category, title, description, location, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    insertFindIt.run(
+      student.id,
+      'lost',
+      'Electronics',
+      'Silver Wireless Earbuds Case',
+      'Lost a silver earbuds charging case with a small blue sticker.',
+      'CS Lab 204',
+      'Open'
+    );
+    insertFindIt.run(
+      admin ? admin.id : student.id,
+      'found',
+      'Electronics',
+      'Earbuds Charging Case',
+      'Found near the front desk projector table after afternoon lab.',
+      'CS Lab 204',
+      'Open'
+    );
+    insertFindIt.run(
+      student.id,
+      'lost',
+      'ID / Cards',
+      'Student ID Card - Aarav',
+      'Campus smart ID card in a black lanyard.',
+      'Academic Block A Corridor',
+      'Open'
+    );
+    insertFindIt.run(
+      admin ? admin.id : student.id,
+      'found',
+      'ID / Cards',
+      'College ID with Black Lanyard',
+      'Turned in at the Block A security desk.',
+      'Academic Block A',
+      'Open'
+    );
+  }
+
+  const eventCount = db.prepare('SELECT COUNT(*) AS count FROM events').get().count;
+  if (eventCount === 0) {
+    const insertEvent = db.prepare(`
+      INSERT INTO events (title, description, event_date, venue, category, update_note)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const ev1 = insertEvent.run(
+      'Winter Hackathon 2027',
+      '24-hour campus coding sprint building smart campus tools.',
+      '2027-01-15',
+      'Seminar Hall A',
+      'Tech',
+      'Team size limit is 4 members. Bring your student ID.'
+    );
+    insertEvent.run(
+      'AI & Cloud Workshop',
+      'Hands-on session on deploying full-stack apps and ML APIs.',
+      '2027-01-20',
+      'CS Lab 204',
+      'Workshop',
+      ''
+    );
+    insertEvent.run(
+      'Annual Cultural Night',
+      'Music, dance, and drama performances by student clubs.',
+      '2027-02-02',
+      'Main Auditorium',
+      'Cultural',
+      ''
+    );
+
+    db.prepare('INSERT OR IGNORE INTO event_registrations (event_id, user_id) VALUES (?, ?)').run(
+      ev1.lastInsertRowid,
+      student.id
+    );
+  }
+
+  const timetableCount = db.prepare('SELECT COUNT(*) AS count FROM studysync_timetable').get().count;
+  if (timetableCount === 0) {
+    const insertSlot = db.prepare(`
+      INSERT INTO studysync_timetable (user_id, day, start_time, end_time, subject, room)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    insertSlot.run(student.id, 'Monday', '09:00', '10:30', 'Data Structures', 'Room 101 - Lecture Hall');
+    insertSlot.run(student.id, 'Wednesday', '11:00', '13:00', 'Operating Systems Lab', 'CS Lab 204');
+    insertSlot.run(student.id, 'Friday', '14:00', '15:30', 'Linear Algebra', 'Room 205 - Tutorial');
+  }
+
+  const studyItemsCount = db.prepare('SELECT COUNT(*) AS count FROM studysync_items').get().count;
+  if (studyItemsCount === 0) {
+    const insertItem = db.prepare(`
+      INSERT INTO studysync_items (user_id, item_type, title, subject, due_date, completed)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    insertItem.run(student.id, 'assignment', 'Graph Traversal Lab Report', 'Data Structures', '2027-01-05', 0);
+    insertItem.run(student.id, 'exam', 'Mid-Semester Exam', 'Operating Systems', '2027-01-18', 0);
+    insertItem.run(student.id, 'task', 'Revise Eigenvalues Chapter 4', 'Linear Algebra', '2026-12-30', 1);
+  }
+
+  const annCount = db.prepare('SELECT COUNT(*) AS count FROM academic_announcements').get().count;
+  if (annCount === 0 && admin) {
+    const insertAnn = db.prepare(`
+      INSERT INTO academic_announcements (admin_id, title, message)
+      VALUES (?, ?, ?)
+    `);
+    insertAnn.run(
+      admin.id,
+      'Spring Semester Registration Opens',
+      'Course enrollment for Spring 2027 opens on January 4th via the academic office.'
+    );
+    insertAnn.run(
+      admin.id,
+      'Mid-Sem Exam Schedule Published',
+      'Check your department notice board for room seating arrangements.'
+    );
   }
 }
 

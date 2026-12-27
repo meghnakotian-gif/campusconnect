@@ -14,6 +14,9 @@ import {
 } from 'lucide-react';
 import CampusFix from './components/CampusFix.jsx';
 import ClassScout from './components/ClassScout.jsx';
+import FindIt from './components/FindIt.jsx';
+import EventSphere from './components/EventSphere.jsx';
+import StudySync from './components/StudySync.jsx';
 
 const MODULES = [
   {
@@ -60,8 +63,9 @@ const MODULES = [
 
 async function apiRequest(path, options = {}) {
   const token = localStorage.getItem('cc_token');
+  const isFormData = options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   };
@@ -393,24 +397,12 @@ function Dashboard({ user, onLogout }) {
             <CampusFix user={user} apiRequest={apiRequest} />
           ) : activeModule.id === 'classscout' ? (
             <ClassScout user={user} apiRequest={apiRequest} />
+          ) : activeModule.id === 'findit' ? (
+            <FindIt user={user} apiRequest={apiRequest} />
+          ) : activeModule.id === 'eventsphere' ? (
+            <EventSphere user={user} apiRequest={apiRequest} />
           ) : (
-            <section className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-2xs">
-              <div className="flex items-start gap-4">
-                <div className={`p-3 rounded-xl border ${activeModule.accent}`}>
-                  <ActiveIcon className="h-6 w-6" />
-                </div>
-                <div className="space-y-1">
-                  <div className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-                    Module Placeholder
-                  </div>
-                  <h3 className="text-xl font-bold text-slate-900">{activeModule.name}</h3>
-                  <p className="text-sm text-slate-600 max-w-2xl">{activeModule.description}</p>
-                </div>
-              </div>
-              <div className="mt-6 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">
-                {activeModule.name} workspace is ready to be built here.
-              </div>
-            </section>
+            <StudySync user={user} apiRequest={apiRequest} />
           )}
 
           {user.role === 'admin' && (

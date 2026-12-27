@@ -1,14 +1,37 @@
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import multer from 'multer';
 import db from './db.js';
 import { authenticate, requireRole, signToken } from './auth.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadsDir),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? ext : '.jpg';
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${safeExt}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
+app.use('/uploads', express.static(uploadsDir));
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'CampusConnect API' });
@@ -298,6 +321,370 @@ app.patch('/api/room-requests/:id/status', authenticate, requireRole('admin'), (
     .get(req.params.id);
 
   res.json({ request });
+});
+
+// FindIt: Lost & Found with optional photo upload and category matching
+app.get('/api/findit', authenticate, (req, res) => {
+  const { search = '', type = '', category = '', status = '' } = req.query;
+  const rows = db
+    .prepare(
+      `SELECT f.*, u.name AS poster_name, u.email AS poster_email
+       FROM findit_items f
+       JOIN users u ON u.id = f.user_id
+       ORDER BY f.id DESC`
+    )
+    .all();
+
+  const q = String(search).trim().toLowerCase();
+  const filtered = rows.filter((item) => {
+    if (
+      q &&
+      !item.title.toLowerCase().includes(q) &&
+      !item.description.toLowerCase().includes(q) &&
+      !item.location.toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    if (type && item.type !== type) return false;
+    if (category && item.category !== category) return false;
+    if (status && item.status !== status) return false;
+    return true;
+  });
+
+  const withMatches = filtered.map((item) => {
+    const oppositeType = item.type === 'lost' ? 'found' : 'lost';
+    const matches = rows
+      .filter(
+        (other) =>
+          other.id !== item.id &&
+          other.type === oppositeType &&
+          other.category === item.category &&
+          other.status === 'Open'
+      )
+      .map((m) => ({
+        id: m.id,
+        title: m.title,
+        type: m.type,
+        location: m.location,
+        poster_name: m.poster_name,
+      }));
+    return { ...item, possible_matches: matches };
+  });
+
+  res.json({ items: withMatches });
+});
+
+app.post(
+  '/api/findit',
+  authenticate,
+  requireRole('student', 'admin'),
+  upload.single('photo'),
+  (req, res) => {
+    const type = (req.body?.type || '').trim().toLowerCase();
+    const category = (req.body?.category || '').trim();
+    const title = (req.body?.title || '').trim();
+    const description = (req.body?.description || '').trim();
+    const location = (req.body?.location || '').trim();
+
+    if (!['lost', 'found'].includes(type)) {
+      return res.status(400).json({ error: 'Type must be lost or found' });
+    }
+    if (!category || !title || !description || !location) {
+      return res
+        .status(400)
+        .json({ error: 'Category, title, description, and location are required' });
+    }
+
+    const photoUrl = req.file ? `/uploads/${req.file.filename}` : null;
+
+    const result = db
+      .prepare(
+        `INSERT INTO findit_items (user_id, type, category, title, description, location, photo_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Open')`
+      )
+      .run(req.user.id, type, category, title, description, location, photoUrl);
+
+    const item = db
+      .prepare(
+        `SELECT f.*, u.name AS poster_name, u.email AS poster_email
+         FROM findit_items f
+         JOIN users u ON u.id = f.user_id
+         WHERE f.id = ?`
+      )
+      .get(result.lastInsertRowid);
+
+    res.status(201).json({ item: { ...item, possible_matches: [] } });
+  }
+);
+
+app.patch('/api/findit/:id/status', authenticate, requireRole('admin'), (req, res) => {
+  const { status } = req.body || {};
+  if (!['Open', 'Claimed', 'Closed'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid status' });
+  }
+  const info = db
+    .prepare('UPDATE findit_items SET status = ? WHERE id = ?')
+    .run(status, req.params.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Item not found' });
+  }
+  const item = db
+    .prepare(
+      `SELECT f.*, u.name AS poster_name, u.email AS poster_email
+       FROM findit_items f
+       JOIN users u ON u.id = f.user_id
+       WHERE f.id = ?`
+    )
+    .get(req.params.id);
+  res.json({ item });
+});
+
+app.delete('/api/findit/:id', authenticate, requireRole('admin'), (req, res) => {
+  const info = db.prepare('DELETE FROM findit_items WHERE id = ?').run(req.params.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Item not found' });
+  }
+  res.json({ deleted: true });
+});
+
+// EventSphere: Campus events & registrations
+app.get('/api/events', authenticate, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT e.*,
+              (SELECT COUNT(*) FROM event_registrations er WHERE er.event_id = e.id) AS registration_count,
+              EXISTS(SELECT 1 FROM event_registrations er WHERE er.event_id = e.id AND er.user_id = ?) AS is_registered
+       FROM events e
+       ORDER BY e.event_date ASC, e.id DESC`
+    )
+    .all(req.user.id);
+
+  res.json({
+    events: rows.map((e) => ({ ...e, is_registered: Boolean(e.is_registered) })),
+  });
+});
+
+app.post('/api/events/:id/register', authenticate, (req, res) => {
+  const event = db.prepare('SELECT id FROM events WHERE id = ?').get(req.params.id);
+  if (!event) {
+    return res.status(404).json({ error: 'Event not found' });
+  }
+  db.prepare('INSERT OR IGNORE INTO event_registrations (event_id, user_id) VALUES (?, ?)').run(
+    req.params.id,
+    req.user.id
+  );
+  res.status(201).json({ registered: true });
+});
+
+app.delete('/api/events/:id/register', authenticate, (req, res) => {
+  db.prepare('DELETE FROM event_registrations WHERE event_id = ? AND user_id = ?').run(
+    req.params.id,
+    req.user.id
+  );
+  res.json({ registered: false });
+});
+
+app.post('/api/events', authenticate, requireRole('admin'), (req, res) => {
+  const title = (req.body?.title || '').trim();
+  const description = (req.body?.description || '').trim();
+  const eventDate = (req.body?.eventDate || '').trim();
+  const venue = (req.body?.venue || '').trim();
+  const category = (req.body?.category || '').trim() || 'Tech';
+  const updateNote = (req.body?.updateNote || '').trim();
+
+  if (!title || !description || !eventDate || !venue) {
+    return res.status(400).json({ error: 'Title, description, date, and venue are required' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO events (title, description, event_date, venue, category, update_note)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(title, description, eventDate, venue, category, updateNote);
+
+  const event = db.prepare('SELECT * FROM events WHERE id = ?').get(result.lastInsertRowid);
+  res.status(201).json({ event: { ...event, registration_count: 0, is_registered: false } });
+});
+
+app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
+  const title = (req.body?.title || '').trim();
+  const description = (req.body?.description || '').trim();
+  const eventDate = (req.body?.eventDate || '').trim();
+  const venue = (req.body?.venue || '').trim();
+  const category = (req.body?.category || '').trim() || 'Tech';
+  const updateNote = (req.body?.updateNote || '').trim();
+
+  if (!title || !description || !eventDate || !venue) {
+    return res.status(400).json({ error: 'Title, description, date, and venue are required' });
+  }
+
+  const info = db
+    .prepare(
+      `UPDATE events
+       SET title = ?, description = ?, event_date = ?, venue = ?, category = ?, update_note = ?
+       WHERE id = ?`
+    )
+    .run(title, description, eventDate, venue, category, updateNote, req.params.id);
+
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Event not found' });
+  }
+
+  const event = db
+    .prepare(
+      `SELECT e.*,
+              (SELECT COUNT(*) FROM event_registrations er WHERE er.event_id = e.id) AS registration_count
+       FROM events e WHERE e.id = ?`
+    )
+    .get(req.params.id);
+
+  res.json({ event });
+});
+
+app.delete('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
+  const info = db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Event not found' });
+  }
+  res.json({ deleted: true });
+});
+
+// StudySync: Private per-user timetable & study items + public admin announcements
+app.get('/api/studysync/timetable', authenticate, (req, res) => {
+  const slots = db
+    .prepare('SELECT * FROM studysync_timetable WHERE user_id = ? ORDER BY id ASC')
+    .all(req.user.id);
+  res.json({ slots });
+});
+
+app.post('/api/studysync/timetable', authenticate, (req, res) => {
+  const day = (req.body?.day || '').trim();
+  const startTime = (req.body?.startTime || '').trim();
+  const endTime = (req.body?.endTime || '').trim();
+  const subject = (req.body?.subject || '').trim();
+  const room = (req.body?.room || '').trim();
+
+  if (!day || !startTime || !endTime || !subject) {
+    return res.status(400).json({ error: 'Day, start time, end time, and subject are required' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO studysync_timetable (user_id, day, start_time, end_time, subject, room)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(req.user.id, day, startTime, endTime, subject, room);
+
+  const slot = db
+    .prepare('SELECT * FROM studysync_timetable WHERE id = ?')
+    .get(result.lastInsertRowid);
+  res.status(201).json({ slot });
+});
+
+app.delete('/api/studysync/timetable/:id', authenticate, (req, res) => {
+  const info = db
+    .prepare('DELETE FROM studysync_timetable WHERE id = ? AND user_id = ?')
+    .run(req.params.id, req.user.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Timetable entry not found' });
+  }
+  res.json({ deleted: true });
+});
+
+app.get('/api/studysync/items', authenticate, (req, res) => {
+  const items = db
+    .prepare('SELECT * FROM studysync_items WHERE user_id = ? ORDER BY id DESC')
+    .all(req.user.id);
+  res.json({ items: items.map((i) => ({ ...i, completed: Boolean(i.completed) })) });
+});
+
+app.post('/api/studysync/items', authenticate, (req, res) => {
+  const itemType = (req.body?.itemType || '').trim();
+  const title = (req.body?.title || '').trim();
+  const subject = (req.body?.subject || '').trim();
+  const dueDate = (req.body?.dueDate || '').trim();
+
+  if (!['assignment', 'exam', 'task'].includes(itemType)) {
+    return res.status(400).json({ error: 'Item type must be assignment, exam, or task' });
+  }
+  if (!title) {
+    return res.status(400).json({ error: 'Title is required' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO studysync_items (user_id, item_type, title, subject, due_date, completed)
+       VALUES (?, ?, ?, ?, ?, 0)`
+    )
+    .run(req.user.id, itemType, title, subject, dueDate);
+
+  const item = db.prepare('SELECT * FROM studysync_items WHERE id = ?').get(result.lastInsertRowid);
+  res.status(201).json({ item: { ...item, completed: Boolean(item.completed) } });
+});
+
+app.patch('/api/studysync/items/:id', authenticate, (req, res) => {
+  const completed = req.body?.completed ? 1 : 0;
+  const info = db
+    .prepare('UPDATE studysync_items SET completed = ? WHERE id = ? AND user_id = ?')
+    .run(completed, req.params.id, req.user.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Study item not found' });
+  }
+  const item = db.prepare('SELECT * FROM studysync_items WHERE id = ?').get(req.params.id);
+  res.json({ item: { ...item, completed: Boolean(item.completed) } });
+});
+
+app.delete('/api/studysync/items/:id', authenticate, (req, res) => {
+  const info = db
+    .prepare('DELETE FROM studysync_items WHERE id = ? AND user_id = ?')
+    .run(req.params.id, req.user.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Study item not found' });
+  }
+  res.json({ deleted: true });
+});
+
+app.get('/api/announcements', authenticate, (_req, res) => {
+  const announcements = db
+    .prepare(
+      `SELECT a.*, u.name AS admin_name
+       FROM academic_announcements a
+       JOIN users u ON u.id = a.admin_id
+       ORDER BY a.id DESC`
+    )
+    .all();
+  res.json({ announcements });
+});
+
+app.post('/api/announcements', authenticate, requireRole('admin'), (req, res) => {
+  const title = (req.body?.title || '').trim();
+  const message = (req.body?.message || '').trim();
+  if (!title || !message) {
+    return res.status(400).json({ error: 'Title and message are required' });
+  }
+
+  const result = db
+    .prepare('INSERT INTO academic_announcements (admin_id, title, message) VALUES (?, ?, ?)')
+    .run(req.user.id, title, message);
+
+  const announcement = db
+    .prepare(
+      `SELECT a.*, u.name AS admin_name
+       FROM academic_announcements a
+       JOIN users u ON u.id = a.admin_id
+       WHERE a.id = ?`
+    )
+    .get(result.lastInsertRowid);
+  res.status(201).json({ announcement });
+});
+
+app.delete('/api/announcements/:id', authenticate, requireRole('admin'), (req, res) => {
+  const info = db.prepare('DELETE FROM academic_announcements WHERE id = ?').run(req.params.id);
+  if (info.changes === 0) {
+    return res.status(404).json({ error: 'Announcement not found' });
+  }
+  res.json({ deleted: true });
 });
 
 app.listen(PORT, () => {
