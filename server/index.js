@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import db from './db.js';
-import { authenticate, requireRole, signToken } from './auth.js';
+import { authenticate, requireCollege, requireRole, signToken } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -31,7 +31,28 @@ const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
-app.use('/uploads', express.static(uploadsDir));
+
+// College-isolated uploaded photos
+app.get('/uploads/:filename', authenticate, requireCollege, (req, res) => {
+  const filename = path.basename(req.params.filename);
+  const photoUrl = `/uploads/${filename}`;
+  const item = db
+    .prepare('SELECT id FROM findit_items WHERE photo_url = ? AND college_id = ?')
+    .get(photoUrl, req.user.college_id);
+  if (!item) {
+    return res.status(404).json({ error: 'File not found' });
+  }
+  const filePath = path.join(uploadsDir, filename);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'File not found' });
+  }
+  res.sendFile(filePath);
+});
+
+app.get('/api/colleges', (_req, res) => {
+  const colleges = db.prepare('SELECT id, name, code FROM colleges ORDER BY id ASC').all();
+  res.json({ colleges });
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'CampusConnect API' });
@@ -42,6 +63,15 @@ app.post('/api/auth/register', (req, res) => {
   const email = (req.body?.email || '').trim().toLowerCase();
   const password = req.body?.password || '';
   const studentId = (req.body?.studentId || '').trim() || null;
+  const collegeId = Number(req.body?.collegeId);
+
+  if (!collegeId) {
+    return res.status(400).json({ error: 'Please select a college' });
+  }
+  const college = db.prepare('SELECT id FROM colleges WHERE id = ?').get(collegeId);
+  if (!college) {
+    return res.status(400).json({ error: 'Invalid college selected' });
+  }
 
   if (!name || !email || !password) {
     return res.status(400).json({ error: 'Name, email, and password are required' });
@@ -62,12 +92,18 @@ app.post('/api/auth/register', (req, res) => {
   // Public registration always creates a 'student' account
   const result = db
     .prepare(
-      'INSERT INTO users (name, email, password_hash, role, student_id) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO users (name, email, password_hash, role, student_id, college_id) VALUES (?, ?, ?, ?, ?, ?)'
     )
-    .run(name, email, passwordHash, 'student', studentId);
+    .run(name, email, passwordHash, 'student', studentId, college.id);
 
   const user = db
-    .prepare('SELECT id, name, email, role, student_id, created_at FROM users WHERE id = ?')
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.role, u.student_id, u.college_id,
+              c.name AS college_name, u.last_login, u.created_at
+       FROM users u
+       LEFT JOIN colleges c ON c.id = u.college_id
+       WHERE u.id = ?`
+    )
     .get(result.lastInsertRowid);
 
   const token = signToken(user);
@@ -77,7 +113,11 @@ app.post('/api/auth/register', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const email = (req.body?.email || '').trim().toLowerCase();
   const password = req.body?.password || '';
+  const collegeId = Number(req.body?.collegeId);
 
+  if (!collegeId) {
+    return res.status(400).json({ error: 'Please select your college' });
+  }
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required' });
   }
@@ -87,29 +127,74 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(401).json({ error: 'Invalid email or password' });
   }
 
-  const user = {
-    id: record.id,
-    name: record.name,
-    email: record.email,
-    role: record.role,
-    student_id: record.student_id,
-    created_at: record.created_at,
-  };
+  if (record.college_id !== null && Number(record.college_id) !== collegeId) {
+    return res.status(403).json({ error: 'Selected college does not match this account' });
+  }
+
+  db.prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?').run(record.id);
+
+  const user = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.role, u.student_id, u.college_id,
+              c.name AS college_name, u.last_login, u.created_at
+       FROM users u
+       LEFT JOIN colleges c ON c.id = u.college_id
+       WHERE u.id = ?`
+    )
+    .get(record.id);
 
   const token = signToken(user);
   res.json({ token, user });
+});
+
+app.post('/api/auth/select-college', authenticate, requireRole('student'), (req, res) => {
+  if (req.user.college_id) {
+    return res.status(403).json({ error: 'College cannot be changed once selected' });
+  }
+  const collegeId = Number(req.body?.collegeId);
+  const college = db.prepare('SELECT id, name FROM colleges WHERE id = ?').get(collegeId);
+  if (!college) {
+    return res.status(400).json({ error: 'Invalid college selected' });
+  }
+
+  db.prepare('UPDATE users SET college_id = ? WHERE id = ?').run(college.id, req.user.id);
+  const user = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.role, u.student_id, u.college_id,
+              c.name AS college_name, u.last_login, u.created_at
+       FROM users u
+       LEFT JOIN colleges c ON c.id = u.college_id
+       WHERE u.id = ?`
+    )
+    .get(req.user.id);
+
+  res.json({ user });
 });
 
 app.get('/api/auth/me', authenticate, (req, res) => {
   res.json({ user: req.user });
 });
 
-// Admin-only endpoint demonstrating server-side role enforcement
-app.get('/api/admin/users', authenticate, requireRole('admin'), (_req, res) => {
+// Admin-only endpoints scoped to admin's college
+app.get('/api/admin/users', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const users = db
-    .prepare('SELECT id, name, email, role, student_id, created_at FROM users ORDER BY id ASC')
-    .all();
+    .prepare(
+      'SELECT id, name, email, role, student_id, college_id, last_login, created_at FROM users WHERE college_id = ? ORDER BY id ASC'
+    )
+    .all(req.user.college_id);
   res.json({ users });
+});
+
+app.get('/api/admin/students', authenticate, requireCollege, requireRole('admin'), (req, res) => {
+  const students = db
+    .prepare(
+      `SELECT id, name, email, student_id, last_login
+       FROM users
+       WHERE role = 'student' AND college_id = ? AND last_login IS NOT NULL
+       ORDER BY last_login DESC`
+    )
+    .all(req.user.college_id);
+  res.json({ students });
 });
 
 // Shared Rooms & Labs (used by both CampusFix and ClassScout)
@@ -127,9 +212,12 @@ function parseRoom(row) {
   };
 }
 
-app.get('/api/rooms', authenticate, (req, res) => {
-  const { search = '', minCapacity = '', facility = '', availability = '' } = req.query;
-  const rows = db.prepare('SELECT * FROM rooms ORDER BY name ASC').all().map(parseRoom);
+app.get('/api/rooms', authenticate, requireCollege, (req, res) => {
+  const { search = '', minCapacity = '', facility = '', availability = '', floor = '' } = req.query;
+  const rows = db
+    .prepare('SELECT * FROM rooms WHERE college_id = ? ORDER BY floor ASC, name ASC')
+    .all(req.user.college_id)
+    .map(parseRoom);
 
   const q = String(search).trim().toLowerCase();
   const minCap = Number(minCapacity) || 0;
@@ -147,13 +235,16 @@ app.get('/api/rooms', authenticate, (req, res) => {
     if (availability && room.availability !== availability) {
       return false;
     }
+    if (floor && room.floor !== floor) {
+      return false;
+    }
     return true;
   });
 
   res.json({ rooms: filtered });
 });
 
-app.patch('/api/rooms/:id/availability', authenticate, requireRole('admin'), (req, res) => {
+app.patch('/api/rooms/:id/availability', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const { availability } = req.body || {};
   const allowed = ['Available', 'Occupied', 'Maintenance'];
   if (!allowed.includes(availability)) {
@@ -161,14 +252,16 @@ app.patch('/api/rooms/:id/availability', authenticate, requireRole('admin'), (re
   }
 
   const info = db
-    .prepare('UPDATE rooms SET availability = ? WHERE id = ?')
-    .run(availability, req.params.id);
+    .prepare('UPDATE rooms SET availability = ? WHERE id = ? AND college_id = ?')
+    .run(availability, req.params.id, req.user.college_id);
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Room not found' });
   }
 
-  const updated = db.prepare('SELECT * FROM rooms WHERE id = ?').get(req.params.id);
+  const updated = db
+    .prepare('SELECT * FROM rooms WHERE id = ? AND college_id = ?')
+    .get(req.params.id, req.user.college_id);
   res.json({ room: parseRoom(updated) });
 });
 
@@ -198,7 +291,7 @@ function getIssueWithSupport(issueId, userId) {
   };
 }
 
-app.get('/api/issues', authenticate, (req, res) => {
+app.get('/api/issues', authenticate, requireCollege, (req, res) => {
   const rows = db
     .prepare(
       `SELECT i.*, u.name AS reporter_name, u.email AS reporter_email,
@@ -206,9 +299,10 @@ app.get('/api/issues', authenticate, (req, res) => {
               EXISTS(SELECT 1 FROM campusfix_supporters s WHERE s.issue_id = i.id AND s.user_id = ?) AS has_supported
        FROM campusfix_issues i
        JOIN users u ON u.id = i.user_id
+       WHERE i.college_id = ?
        ORDER BY (i.status != 'Resolved') DESC, supporter_count DESC, i.id DESC`
     )
-    .all(req.user.id);
+    .all(req.user.id, req.user.college_id);
 
   res.json({
     issues: rows.map((row) => ({
@@ -219,24 +313,26 @@ app.get('/api/issues', authenticate, (req, res) => {
   });
 });
 
-app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res) => {
+app.post('/api/issues', authenticate, requireCollege, requireRole('student', 'admin'), (req, res) => {
   const category = (req.body?.category || '').trim();
   const roomId = req.body?.roomId ? Number(req.body.roomId) : null;
   let location = (req.body?.location || '').trim();
   const description = (req.body?.description || '').trim();
 
   if (roomId) {
-    const room = db.prepare('SELECT id, name FROM rooms WHERE id = ?').get(roomId);
+    const room = db
+      .prepare('SELECT id, name FROM rooms WHERE id = ? AND college_id = ?')
+      .get(roomId, req.user.college_id);
     if (!room) {
-      return res.status(400).json({ error: 'Selected room does not exist' });
+      return res.status(404).json({ error: 'Selected room does not exist in your college' });
     }
     location = room.name;
 
     const existing = db
       .prepare(
-        "SELECT id FROM campusfix_issues WHERE room_id = ? AND category = ? AND status != 'Resolved' LIMIT 1"
+        "SELECT id FROM campusfix_issues WHERE room_id = ? AND category = ? AND college_id = ? AND status != 'Resolved' LIMIT 1"
       )
-      .get(roomId, category);
+      .get(roomId, category, req.user.college_id);
     if (existing) {
       return res.status(409).json({
         duplicate: true,
@@ -252,10 +348,10 @@ app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res
 
   const result = db
     .prepare(
-      `INSERT INTO campusfix_issues (user_id, category, room_id, location, description, status)
-       VALUES (?, ?, ?, ?, ?, 'Pending')`
+      `INSERT INTO campusfix_issues (user_id, college_id, category, room_id, location, description, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'Pending')`
     )
-    .run(req.user.id, category, roomId, location, description);
+    .run(req.user.id, req.user.college_id, category, roomId, location, description);
 
   db.prepare('INSERT OR IGNORE INTO campusfix_supporters (issue_id, user_id) VALUES (?, ?)').run(
     result.lastInsertRowid,
@@ -265,8 +361,10 @@ app.post('/api/issues', authenticate, requireRole('student', 'admin'), (req, res
   res.status(201).json({ issue: getIssueWithSupport(result.lastInsertRowid, req.user.id) });
 });
 
-app.post('/api/issues/:id/support', authenticate, (req, res) => {
-  const issue = db.prepare('SELECT id, status FROM campusfix_issues WHERE id = ?').get(req.params.id);
+app.post('/api/issues/:id/support', authenticate, requireCollege, (req, res) => {
+  const issue = db
+    .prepare('SELECT id, status FROM campusfix_issues WHERE id = ? AND college_id = ?')
+    .get(req.params.id, req.user.college_id);
   if (!issue) {
     return res.status(404).json({ error: 'Issue not found' });
   }
@@ -285,7 +383,7 @@ app.post('/api/issues/:id/support', authenticate, (req, res) => {
   res.json({ issue: getIssueWithSupport(req.params.id, req.user.id) });
 });
 
-app.patch('/api/issues/:id/status', authenticate, requireRole('admin'), (req, res) => {
+app.patch('/api/issues/:id/status', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const { status } = req.body || {};
   const allowed = ['Pending', 'In Progress', 'Resolved'];
   if (!allowed.includes(status)) {
@@ -293,8 +391,8 @@ app.patch('/api/issues/:id/status', authenticate, requireRole('admin'), (req, re
   }
 
   const info = db
-    .prepare('UPDATE campusfix_issues SET status = ? WHERE id = ?')
-    .run(status, req.params.id);
+    .prepare('UPDATE campusfix_issues SET status = ? WHERE id = ? AND college_id = ?')
+    .run(status, req.params.id, req.user.college_id);
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Issue not found' });
@@ -304,7 +402,7 @@ app.patch('/api/issues/:id/status', authenticate, requireRole('admin'), (req, re
 });
 
 // ClassScout: Room booking requests
-app.get('/api/room-requests', authenticate, (req, res) => {
+app.get('/api/room-requests', authenticate, requireCollege, (req, res) => {
   const baseQuery = `
     SELECT r.*, rm.name AS room_name, rm.building AS room_building,
            u.name AS student_name, u.email AS student_email
@@ -314,13 +412,15 @@ app.get('/api/room-requests', authenticate, (req, res) => {
   `;
   const requests =
     req.user.role === 'admin'
-      ? db.prepare(`${baseQuery} ORDER BY r.id DESC`).all()
-      : db.prepare(`${baseQuery} WHERE r.user_id = ? ORDER BY r.id DESC`).all(req.user.id);
+      ? db.prepare(`${baseQuery} WHERE r.college_id = ? ORDER BY r.id DESC`).all(req.user.college_id)
+      : db
+          .prepare(`${baseQuery} WHERE r.user_id = ? AND r.college_id = ? ORDER BY r.id DESC`)
+          .all(req.user.id, req.user.college_id);
 
   res.json({ requests });
 });
 
-app.post('/api/room-requests', authenticate, requireRole('student', 'admin'), (req, res) => {
+app.post('/api/room-requests', authenticate, requireCollege, requireRole('student', 'admin'), (req, res) => {
   const roomId = Number(req.body?.roomId);
   const purpose = (req.body?.purpose || '').trim();
   const requestedDate = (req.body?.requestedDate || '').trim();
@@ -330,17 +430,19 @@ app.post('/api/room-requests', authenticate, requireRole('student', 'admin'), (r
     return res.status(400).json({ error: 'Room, purpose, date, and time slot are required' });
   }
 
-  const room = db.prepare('SELECT id FROM rooms WHERE id = ?').get(roomId);
+  const room = db
+    .prepare('SELECT id FROM rooms WHERE id = ? AND college_id = ?')
+    .get(roomId, req.user.college_id);
   if (!room) {
-    return res.status(404).json({ error: 'Room not found' });
+    return res.status(404).json({ error: 'Room not found in your college' });
   }
 
   const result = db
     .prepare(
-      `INSERT INTO room_requests (room_id, user_id, purpose, requested_date, time_slot, status)
-       VALUES (?, ?, ?, ?, ?, 'Pending')`
+      `INSERT INTO room_requests (room_id, user_id, college_id, purpose, requested_date, time_slot, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'Pending')`
     )
-    .run(roomId, req.user.id, purpose, requestedDate, timeSlot);
+    .run(roomId, req.user.id, req.user.college_id, purpose, requestedDate, timeSlot);
 
   const request = db
     .prepare(
@@ -356,7 +458,7 @@ app.post('/api/room-requests', authenticate, requireRole('student', 'admin'), (r
   res.status(201).json({ request });
 });
 
-app.patch('/api/room-requests/:id/status', authenticate, requireRole('admin'), (req, res) => {
+app.patch('/api/room-requests/:id/status', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const { status } = req.body || {};
   const allowed = ['Approved', 'Rejected'];
   if (!allowed.includes(status)) {
@@ -364,8 +466,8 @@ app.patch('/api/room-requests/:id/status', authenticate, requireRole('admin'), (
   }
 
   const info = db
-    .prepare('UPDATE room_requests SET status = ? WHERE id = ?')
-    .run(status, req.params.id);
+    .prepare('UPDATE room_requests SET status = ? WHERE id = ? AND college_id = ?')
+    .run(status, req.params.id, req.user.college_id);
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Room request not found' });
@@ -386,16 +488,17 @@ app.patch('/api/room-requests/:id/status', authenticate, requireRole('admin'), (
 });
 
 // FindIt: Lost & Found with optional photo upload and category matching
-app.get('/api/findit', authenticate, (req, res) => {
+app.get('/api/findit', authenticate, requireCollege, (req, res) => {
   const { search = '', type = '', category = '', status = '' } = req.query;
   const rows = db
     .prepare(
       `SELECT f.*, u.name AS poster_name, u.email AS poster_email
        FROM findit_items f
        JOIN users u ON u.id = f.user_id
+       WHERE f.college_id = ?
        ORDER BY f.id DESC`
     )
-    .all();
+    .all(req.user.college_id);
 
   const q = String(search).trim().toLowerCase();
   const filtered = rows.filter((item) => {
@@ -439,6 +542,7 @@ app.get('/api/findit', authenticate, (req, res) => {
 app.post(
   '/api/findit',
   authenticate,
+  requireCollege,
   requireRole('student', 'admin'),
   upload.single('photo'),
   (req, res) => {
@@ -461,10 +565,10 @@ app.post(
 
     const result = db
       .prepare(
-        `INSERT INTO findit_items (user_id, type, category, title, description, location, photo_url, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'Open')`
+        `INSERT INTO findit_items (user_id, college_id, type, category, title, description, location, photo_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open')`
       )
-      .run(req.user.id, type, category, title, description, location, photoUrl);
+      .run(req.user.id, req.user.college_id, type, category, title, description, location, photoUrl);
 
     const item = db
       .prepare(
@@ -479,14 +583,14 @@ app.post(
   }
 );
 
-app.patch('/api/findit/:id/status', authenticate, requireRole('admin'), (req, res) => {
+app.patch('/api/findit/:id/status', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const { status } = req.body || {};
   if (!['Open', 'Claimed', 'Closed'].includes(status)) {
     return res.status(400).json({ error: 'Invalid status' });
   }
   const info = db
-    .prepare('UPDATE findit_items SET status = ? WHERE id = ?')
-    .run(status, req.params.id);
+    .prepare('UPDATE findit_items SET status = ? WHERE id = ? AND college_id = ?')
+    .run(status, req.params.id, req.user.college_id);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Item not found' });
   }
@@ -501,8 +605,10 @@ app.patch('/api/findit/:id/status', authenticate, requireRole('admin'), (req, re
   res.json({ item });
 });
 
-app.delete('/api/findit/:id', authenticate, requireRole('admin'), (req, res) => {
-  const info = db.prepare('DELETE FROM findit_items WHERE id = ?').run(req.params.id);
+app.delete('/api/findit/:id', authenticate, requireCollege, requireRole('admin'), (req, res) => {
+  const info = db
+    .prepare('DELETE FROM findit_items WHERE id = ? AND college_id = ?')
+    .run(req.params.id, req.user.college_id);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Item not found' });
   }
@@ -510,24 +616,27 @@ app.delete('/api/findit/:id', authenticate, requireRole('admin'), (req, res) => 
 });
 
 // EventSphere: Campus events & registrations
-app.get('/api/events', authenticate, (req, res) => {
+app.get('/api/events', authenticate, requireCollege, (req, res) => {
   const rows = db
     .prepare(
       `SELECT e.*,
               (SELECT COUNT(*) FROM event_registrations er WHERE er.event_id = e.id) AS registration_count,
               EXISTS(SELECT 1 FROM event_registrations er WHERE er.event_id = e.id AND er.user_id = ?) AS is_registered
        FROM events e
+       WHERE e.college_id = ?
        ORDER BY e.event_date ASC, e.id DESC`
     )
-    .all(req.user.id);
+    .all(req.user.id, req.user.college_id);
 
   res.json({
     events: rows.map((e) => ({ ...e, is_registered: Boolean(e.is_registered) })),
   });
 });
 
-app.post('/api/events/:id/register', authenticate, (req, res) => {
-  const event = db.prepare('SELECT id FROM events WHERE id = ?').get(req.params.id);
+app.post('/api/events/:id/register', authenticate, requireCollege, (req, res) => {
+  const event = db
+    .prepare('SELECT id FROM events WHERE id = ? AND college_id = ?')
+    .get(req.params.id, req.user.college_id);
   if (!event) {
     return res.status(404).json({ error: 'Event not found' });
   }
@@ -538,7 +647,13 @@ app.post('/api/events/:id/register', authenticate, (req, res) => {
   res.status(201).json({ registered: true });
 });
 
-app.delete('/api/events/:id/register', authenticate, (req, res) => {
+app.delete('/api/events/:id/register', authenticate, requireCollege, (req, res) => {
+  const event = db
+    .prepare('SELECT id FROM events WHERE id = ? AND college_id = ?')
+    .get(req.params.id, req.user.college_id);
+  if (!event) {
+    return res.status(404).json({ error: 'Event not found' });
+  }
   db.prepare('DELETE FROM event_registrations WHERE event_id = ? AND user_id = ?').run(
     req.params.id,
     req.user.id
@@ -546,7 +661,7 @@ app.delete('/api/events/:id/register', authenticate, (req, res) => {
   res.json({ registered: false });
 });
 
-app.post('/api/events', authenticate, requireRole('admin'), (req, res) => {
+app.post('/api/events', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const title = (req.body?.title || '').trim();
   const description = (req.body?.description || '').trim();
   const eventDate = (req.body?.eventDate || '').trim();
@@ -562,16 +677,16 @@ app.post('/api/events', authenticate, requireRole('admin'), (req, res) => {
 
   const result = db
     .prepare(
-      `INSERT INTO events (title, description, event_date, start_time, end_time, venue, category, update_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO events (college_id, title, description, event_date, start_time, end_time, venue, category, update_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(title, description, eventDate, startTime, endTime, venue, category, updateNote);
+    .run(req.user.college_id, title, description, eventDate, startTime, endTime, venue, category, updateNote);
 
   const event = db.prepare('SELECT * FROM events WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ event: { ...event, registration_count: 0, is_registered: false } });
 });
 
-app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
+app.put('/api/events/:id', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const title = (req.body?.title || '').trim();
   const description = (req.body?.description || '').trim();
   const eventDate = (req.body?.eventDate || '').trim();
@@ -589,9 +704,9 @@ app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
     .prepare(
       `UPDATE events
        SET title = ?, description = ?, event_date = ?, start_time = ?, end_time = ?, venue = ?, category = ?, update_note = ?
-       WHERE id = ?`
+       WHERE id = ? AND college_id = ?`
     )
-    .run(title, description, eventDate, startTime, endTime, venue, category, updateNote, req.params.id);
+    .run(title, description, eventDate, startTime, endTime, venue, category, updateNote, req.params.id, req.user.college_id);
 
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Event not found' });
@@ -608,8 +723,10 @@ app.put('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
   res.json({ event });
 });
 
-app.delete('/api/events/:id', authenticate, requireRole('admin'), (req, res) => {
-  const info = db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
+app.delete('/api/events/:id', authenticate, requireCollege, requireRole('admin'), (req, res) => {
+  const info = db
+    .prepare('DELETE FROM events WHERE id = ? AND college_id = ?')
+    .run(req.params.id, req.user.college_id);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Event not found' });
   }
@@ -617,14 +734,14 @@ app.delete('/api/events/:id', authenticate, requireRole('admin'), (req, res) => 
 });
 
 // StudySync: Private per-user timetable & study items + public admin announcements
-app.get('/api/studysync/timetable', authenticate, (req, res) => {
+app.get('/api/studysync/timetable', authenticate, requireCollege, (req, res) => {
   const slots = db
     .prepare('SELECT * FROM studysync_timetable WHERE user_id = ? ORDER BY id ASC')
     .all(req.user.id);
   res.json({ slots });
 });
 
-app.post('/api/studysync/timetable', authenticate, (req, res) => {
+app.post('/api/studysync/timetable', authenticate, requireCollege, (req, res) => {
   const day = (req.body?.day || '').trim();
   const startTime = (req.body?.startTime || '').trim();
   const endTime = (req.body?.endTime || '').trim();
@@ -648,7 +765,7 @@ app.post('/api/studysync/timetable', authenticate, (req, res) => {
   res.status(201).json({ slot });
 });
 
-app.delete('/api/studysync/timetable/:id', authenticate, (req, res) => {
+app.delete('/api/studysync/timetable/:id', authenticate, requireCollege, (req, res) => {
   const info = db
     .prepare('DELETE FROM studysync_timetable WHERE id = ? AND user_id = ?')
     .run(req.params.id, req.user.id);
@@ -658,14 +775,14 @@ app.delete('/api/studysync/timetable/:id', authenticate, (req, res) => {
   res.json({ deleted: true });
 });
 
-app.get('/api/studysync/items', authenticate, (req, res) => {
+app.get('/api/studysync/items', authenticate, requireCollege, (req, res) => {
   const items = db
     .prepare('SELECT * FROM studysync_items WHERE user_id = ? ORDER BY id DESC')
     .all(req.user.id);
   res.json({ items: items.map((i) => ({ ...i, completed: Boolean(i.completed) })) });
 });
 
-app.post('/api/studysync/items', authenticate, (req, res) => {
+app.post('/api/studysync/items', authenticate, requireCollege, (req, res) => {
   const itemType = (req.body?.itemType || '').trim();
   const title = (req.body?.title || '').trim();
   const subject = (req.body?.subject || '').trim();
@@ -689,7 +806,7 @@ app.post('/api/studysync/items', authenticate, (req, res) => {
   res.status(201).json({ item: { ...item, completed: Boolean(item.completed) } });
 });
 
-app.patch('/api/studysync/items/:id', authenticate, (req, res) => {
+app.patch('/api/studysync/items/:id', authenticate, requireCollege, (req, res) => {
   const completed = req.body?.completed ? 1 : 0;
   const info = db
     .prepare('UPDATE studysync_items SET completed = ? WHERE id = ? AND user_id = ?')
@@ -701,7 +818,7 @@ app.patch('/api/studysync/items/:id', authenticate, (req, res) => {
   res.json({ item: { ...item, completed: Boolean(item.completed) } });
 });
 
-app.delete('/api/studysync/items/:id', authenticate, (req, res) => {
+app.delete('/api/studysync/items/:id', authenticate, requireCollege, (req, res) => {
   const info = db
     .prepare('DELETE FROM studysync_items WHERE id = ? AND user_id = ?')
     .run(req.params.id, req.user.id);
@@ -711,19 +828,20 @@ app.delete('/api/studysync/items/:id', authenticate, (req, res) => {
   res.json({ deleted: true });
 });
 
-app.get('/api/announcements', authenticate, (_req, res) => {
+app.get('/api/announcements', authenticate, requireCollege, (req, res) => {
   const announcements = db
     .prepare(
       `SELECT a.*, u.name AS admin_name
        FROM academic_announcements a
        JOIN users u ON u.id = a.admin_id
+       WHERE a.college_id = ?
        ORDER BY a.id DESC`
     )
-    .all();
+    .all(req.user.college_id);
   res.json({ announcements });
 });
 
-app.post('/api/announcements', authenticate, requireRole('admin'), (req, res) => {
+app.post('/api/announcements', authenticate, requireCollege, requireRole('admin'), (req, res) => {
   const title = (req.body?.title || '').trim();
   const message = (req.body?.message || '').trim();
   if (!title || !message) {
@@ -731,8 +849,8 @@ app.post('/api/announcements', authenticate, requireRole('admin'), (req, res) =>
   }
 
   const result = db
-    .prepare('INSERT INTO academic_announcements (admin_id, title, message) VALUES (?, ?, ?)')
-    .run(req.user.id, title, message);
+    .prepare('INSERT INTO academic_announcements (admin_id, college_id, title, message) VALUES (?, ?, ?, ?)')
+    .run(req.user.id, req.user.college_id, title, message);
 
   const announcement = db
     .prepare(
@@ -745,8 +863,10 @@ app.post('/api/announcements', authenticate, requireRole('admin'), (req, res) =>
   res.status(201).json({ announcement });
 });
 
-app.delete('/api/announcements/:id', authenticate, requireRole('admin'), (req, res) => {
-  const info = db.prepare('DELETE FROM academic_announcements WHERE id = ?').run(req.params.id);
+app.delete('/api/announcements/:id', authenticate, requireCollege, requireRole('admin'), (req, res) => {
+  const info = db
+    .prepare('DELETE FROM academic_announcements WHERE id = ? AND college_id = ?')
+    .run(req.params.id, req.user.college_id);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'Announcement not found' });
   }
@@ -759,7 +879,7 @@ function toMinutes(hhmm) {
   return (h || 0) * 60 + (m || 0);
 }
 
-app.get('/api/assistant/free-periods', authenticate, (req, res) => {
+app.get('/api/assistant/free-periods', authenticate, requireCollege, (req, res) => {
   const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const now = new Date();
   const day = (req.query.day || weekdays[now.getDay()]).trim();
@@ -789,8 +909,8 @@ app.get('/api/assistant/free-periods', authenticate, (req, res) => {
   }
 
   const availableRooms = db
-    .prepare("SELECT * FROM rooms WHERE availability = 'Available' ORDER BY name ASC")
-    .all()
+    .prepare("SELECT * FROM rooms WHERE availability = 'Available' AND college_id = ? ORDER BY name ASC")
+    .all(req.user.college_id)
     .map(parseRoom);
 
   const pendingAssignments = db
@@ -800,8 +920,8 @@ app.get('/api/assistant/free-periods', authenticate, (req, res) => {
     .all(req.user.id);
 
   const dayEvents = db
-    .prepare('SELECT * FROM events WHERE event_date = ? ORDER BY start_time ASC')
-    .all(date);
+    .prepare('SELECT * FROM events WHERE event_date = ? AND college_id = ? ORDER BY start_time ASC')
+    .all(date, req.user.college_id);
 
   const suggestions = gaps.map((gap) => {
     const gapStart = toMinutes(gap.start_time);

@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { ImagePlus, MapPin, PlusCircle, Search, Sparkles, Trash2 } from 'lucide-react';
 
 const CATEGORIES = ['Electronics', 'ID / Cards', 'Books / Notes', 'Keys', 'Accessories', 'Other'];
+const LOCATION_AREAS = [
+  'First Floor',
+  'Second Floor',
+  'Third Floor',
+  'Library',
+  'Cafeteria',
+  'Security Desk',
+  'Other',
+];
 
 const STATUS_STYLES = {
   Open: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -11,8 +20,10 @@ const STATUS_STYLES = {
 
 export default function FindIt({ user, apiRequest }) {
   const [items, setItems] = useState([]);
+  const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('');
@@ -22,10 +33,14 @@ export default function FindIt({ user, apiRequest }) {
   const [type, setType] = useState('lost');
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [title, setTitle] = useState('');
-  const [location, setLocation] = useState('');
+  const [locationArea, setLocationArea] = useState(LOCATION_AREAS[0]);
+  const [roomName, setRoomName] = useState('');
+  const [customLocation, setCustomLocation] = useState('');
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const floorRooms = rooms.filter((r) => r.floor === locationArea);
 
   async function loadItems() {
     setLoading(true);
@@ -37,8 +52,16 @@ export default function FindIt({ user, apiRequest }) {
       if (filterCategory) params.set('category', filterCategory);
       if (filterStatus) params.set('status', filterStatus);
       const qs = params.toString();
-      const data = await apiRequest(`/api/findit${qs ? `?${qs}` : ''}`);
-      setItems(data.items);
+      const [itemsRes, roomsRes] = await Promise.all([
+        apiRequest(`/api/findit${qs ? `?${qs}` : ''}`),
+        apiRequest('/api/rooms'),
+      ]);
+      setItems(itemsRes.items);
+      setRooms(roomsRes.rooms);
+      const firstFloor = roomsRes.rooms.filter((r) => r.floor === LOCATION_AREAS[0]);
+      if (firstFloor.length > 0 && !roomName) {
+        setRoomName(firstFloor[0].name);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -50,17 +73,37 @@ export default function FindIt({ user, apiRequest }) {
     loadItems();
   }, []);
 
+  function handleAreaChange(area) {
+    setLocationArea(area);
+    const matching = rooms.filter((r) => r.floor === area);
+    setRoomName(matching.length > 0 ? matching[0].name : '');
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
+
+    let finalLocation = locationArea;
+    if (floorRooms.length > 0 && roomName) {
+      finalLocation = roomName === 'Other' ? customLocation.trim() : roomName;
+    } else if (locationArea === 'Other') {
+      finalLocation = customLocation.trim();
+    }
+
+    if (!finalLocation) {
+      setError('Please enter the location.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const formData = new FormData();
       formData.append('type', type);
       formData.append('category', category);
-      formData.append('title', title);
-      formData.append('location', location);
-      formData.append('description', description);
+      formData.append('title', title.trim());
+      formData.append('location', finalLocation);
+      formData.append('description', description.trim());
       if (photo) formData.append('photo', photo);
 
       await apiRequest('/api/findit', {
@@ -68,9 +111,10 @@ export default function FindIt({ user, apiRequest }) {
         body: formData,
       });
       setTitle('');
-      setLocation('');
+      setCustomLocation('');
       setDescription('');
       setPhoto(null);
+      setSuccess('Item posted successfully!');
       await loadItems();
     } catch (err) {
       setError(err.message);
@@ -81,11 +125,13 @@ export default function FindIt({ user, apiRequest }) {
 
   async function handleStatusChange(id, status) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/findit/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
+      setSuccess(`Post marked as ${status}.`);
       await loadItems();
     } catch (err) {
       setError(err.message);
@@ -94,9 +140,11 @@ export default function FindIt({ user, apiRequest }) {
 
   async function handleDelete(id) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/findit/${id}`, { method: 'DELETE' });
       setItems((prev) => prev.filter((item) => item.id !== id));
+      setSuccess('Post deleted.');
     } catch (err) {
       setError(err.message);
     }
@@ -107,6 +155,11 @@ export default function FindIt({ user, apiRequest }) {
       {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-700">
+          {success}
         </div>
       )}
 
@@ -145,7 +198,7 @@ export default function FindIt({ user, apiRequest }) {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Item Title</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Item Title *</label>
             <input
               type="text"
               required
@@ -157,19 +210,56 @@ export default function FindIt({ user, apiRequest }) {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Location</label>
-            <input
-              type="text"
-              required
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              placeholder="e.g. Library 1st Floor"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <label className="block text-sm font-medium text-slate-700 mb-1">Floor / Area</label>
+            <select
+              value={locationArea}
+              onChange={(e) => handleAreaChange(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {LOCATION_AREAS.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+            </select>
           </div>
 
+          {floorRooms.length > 0 && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Room</label>
+              <select
+                value={roomName}
+                onChange={(e) => setRoomName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                {floorRooms.map((r) => (
+                  <option key={r.id} value={r.name}>
+                    {r.name}
+                  </option>
+                ))}
+                <option value="Other">Other</option>
+              </select>
+            </div>
+          )}
+
+          {(locationArea === 'Other' || (floorRooms.length > 0 && roomName === 'Other')) && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                Specify Location *
+              </label>
+              <input
+                type="text"
+                required
+                value={customLocation}
+                onChange={(e) => setCustomLocation(e.target.value)}
+                placeholder="e.g. Corridor near Room 102"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          )}
+
           <div className="sm:col-span-2">
-            <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Description *</label>
             <textarea
               required
               rows={2}
@@ -310,7 +400,7 @@ export default function FindIt({ user, apiRequest }) {
 
                 {item.photo_url && (
                   <img
-                    src={item.photo_url}
+                    src={`${item.photo_url}?token=${encodeURIComponent(localStorage.getItem('cc_token') || '')}`}
                     alt={item.title}
                     className="w-full h-40 object-cover rounded-xl border border-slate-200"
                   />

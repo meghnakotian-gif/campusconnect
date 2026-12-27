@@ -9,6 +9,7 @@ import {
   PackageSearch,
   ShieldCheck,
   UserCheck,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import FindIt from './components/FindIt.jsx';
 import EventSphere from './components/EventSphere.jsx';
 import StudySync from './components/StudySync.jsx';
 import FreePeriodAssistant from './components/FreePeriodAssistant.jsx';
+import AdminStudents from './components/AdminStudents.jsx';
 
 const MODULES = [
   {
@@ -80,6 +82,10 @@ async function apiRequest(path, options = {}) {
 
 function AuthScreen({ onSuccess }) {
   const [mode, setMode] = useState('login');
+  const [colleges, setColleges] = useState([]);
+  const [collegeId, setCollegeId] = useState('');
+  const [collegeQuery, setCollegeQuery] = useState('');
+  const [collegeOpen, setCollegeOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -87,14 +93,30 @@ function AuthScreen({ onSuccess }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    apiRequest('/api/colleges')
+      .then((data) => setColleges(data.colleges || []))
+      .catch(() => setColleges([]));
+  }, []);
+
+  const filteredColleges = colleges.filter((c) =>
+    c.name.toLowerCase().includes(collegeQuery.trim().toLowerCase())
+  );
+
   async function handleSubmit(e) {
     e.preventDefault();
+    if (!collegeId) {
+      setError('Please select a college from the list');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const payload =
-        mode === 'login' ? { email, password } : { name, email, password, studentId };
+        mode === 'login'
+          ? { email, password, collegeId: Number(collegeId) }
+          : { name, email, password, studentId, collegeId: Number(collegeId) };
       const data = await apiRequest(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -108,10 +130,16 @@ function AuthScreen({ onSuccess }) {
     }
   }
 
-  function fillDemo(demoEmail, demoPassword) {
+  function fillDemo(demoEmail, demoPassword, collegeCode) {
     setMode('login');
     setEmail(demoEmail);
     setPassword(demoPassword);
+    const match = colleges.find((c) => c.code === collegeCode);
+    if (match) {
+      setCollegeId(String(match.id));
+      setCollegeQuery(match.name);
+      setCollegeOpen(false);
+    }
     setError('');
   }
 
@@ -166,6 +194,52 @@ function AuthScreen({ onSuccess }) {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="relative">
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              Select College
+            </label>
+            <input
+              type="text"
+              required
+              value={collegeQuery}
+              onFocus={() => setCollegeOpen(true)}
+              onBlur={() => setTimeout(() => setCollegeOpen(false), 150)}
+              onChange={(e) => {
+                setCollegeQuery(e.target.value);
+                setCollegeId('');
+                setCollegeOpen(true);
+              }}
+              placeholder="Search and select your college..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            {collegeOpen && (
+              <div className="absolute z-20 mt-1 w-full rounded-lg border border-slate-200 bg-white shadow-md max-h-48 overflow-y-auto">
+                {filteredColleges.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-slate-400">No matching college</div>
+                ) : (
+                  filteredColleges.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onMouseDown={() => {
+                        setCollegeId(String(c.id));
+                        setCollegeQuery(c.name);
+                        setCollegeOpen(false);
+                      }}
+                      className={`w-full text-left px-3 py-2 text-sm hover:bg-indigo-50 transition ${
+                        collegeId === String(c.id)
+                          ? 'bg-indigo-50 text-indigo-700 font-medium'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
           {mode === 'register' && (
             <>
               <div>
@@ -237,7 +311,7 @@ function AuthScreen({ onSuccess }) {
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => fillDemo('student@campus.edu', 'Student@123')}
+              onClick={() => fillDemo('student@campus.edu', 'Student@123', 'srinivas')}
               className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
             >
               <div className="text-xs font-semibold text-slate-800">Demo Student</div>
@@ -245,14 +319,122 @@ function AuthScreen({ onSuccess }) {
             </button>
             <button
               type="button"
-              onClick={() => fillDemo('admin@campus.edu', 'Admin@123')}
+              onClick={() => fillDemo('admin@srinivas.demo', 'Admin@123', 'srinivas')}
               className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
             >
-              <div className="text-xs font-semibold text-slate-800">Demo Admin</div>
-              <div className="text-[11px] text-slate-500 truncate">admin@campus.edu</div>
+              <div className="text-xs font-semibold text-slate-800">Srinivas Admin</div>
+              <div className="text-[11px] text-slate-500 truncate">admin@srinivas.demo</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => fillDemo('admin@sahyadri.demo', 'Admin@123', 'sahyadri')}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+            >
+              <div className="text-xs font-semibold text-slate-800">Sahyadri Admin</div>
+              <div className="text-[11px] text-slate-500 truncate">admin@sahyadri.demo</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => fillDemo('admin@stjoseph.demo', 'Admin@123', 'stjoseph')}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50 transition"
+            >
+              <div className="text-xs font-semibold text-slate-800">St Joseph Admin</div>
+              <div className="text-[11px] text-slate-500 truncate">admin@stjoseph.demo</div>
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function CollegeSelectScreen({ user, onSelected, onLogout }) {
+  const [colleges, setColleges] = useState([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    apiRequest('/api/colleges')
+      .then((data) => {
+        setColleges(data.colleges);
+        if (data.colleges.length > 0) setSelectedId(String(data.colleges[0].id));
+      })
+      .catch((err) => setError(err.message));
+  }, []);
+
+  async function handleConfirm(e) {
+    e.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const data = await apiRequest('/api/auth/select-college', {
+        method: 'POST',
+        body: JSON.stringify({ collegeId: Number(selectedId) }),
+      });
+      onSelected(data.user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8 space-y-5">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Select Your College</h2>
+          <p className="text-xs text-slate-500 mt-1">
+            Signed in as {user.name}. Choose your college to continue—this cannot be changed later.
+          </p>
+        </div>
+
+        {error && (
+          <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleConfirm} className="space-y-4">
+          <div className="space-y-2">
+            {colleges.map((c) => (
+              <label
+                key={c.id}
+                className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer transition ${
+                  selectedId === String(c.id)
+                    ? 'border-indigo-600 bg-indigo-50/50'
+                    : 'border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="college"
+                  value={String(c.id)}
+                  checked={selectedId === String(c.id)}
+                  onChange={(e) => setSelectedId(e.target.value)}
+                />
+                <span className="text-sm font-medium text-slate-900">{c.name}</span>
+              </label>
+            ))}
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving || !selectedId}
+            className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
+          >
+            {saving ? 'Saving...' : 'Confirm College'}
+          </button>
+        </form>
+
+        <button
+          type="button"
+          onClick={onLogout}
+          className="w-full text-xs text-slate-500 hover:text-slate-800"
+        >
+          Sign out
+        </button>
       </div>
     </div>
   );
@@ -334,6 +516,28 @@ function Dashboard({ user, onLogout }) {
               </button>
             );
           })}
+          {user.role === 'admin' && (
+            <>
+              <div className="px-3 pt-4 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Admin
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveId('students');
+                  setSidebarOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  activeId === 'students'
+                    ? 'bg-indigo-50 text-indigo-700'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                <span>Students</span>
+              </button>
+            </>
+          )}
         </nav>
 
         <div className="p-3 border-t border-slate-200">
@@ -383,9 +587,12 @@ function Dashboard({ user, onLogout }) {
             </button>
             <div>
               <h2 className="text-base sm:text-lg font-semibold text-slate-900">
-                {activeModule.name}
+                {activeId === 'students' ? 'Students' : activeModule.name}
               </h2>
-              <p className="text-xs text-slate-500 hidden sm:block">{activeModule.tagline}</p>
+              <p className="text-xs text-slate-500 hidden sm:block">
+                {user.college_name || 'CampusConnect'} •{' '}
+                {activeId === 'students' ? 'Logged-in Students Directory' : activeModule.tagline}
+              </p>
             </div>
           </div>
           <div className="text-xs text-slate-500">
@@ -395,7 +602,9 @@ function Dashboard({ user, onLogout }) {
 
         <main className="flex-1 p-4 sm:p-6 max-w-5xl w-full mx-auto space-y-6">
           {user.role === 'student' && <FreePeriodAssistant apiRequest={apiRequest} />}
-          {activeModule.id === 'campusfix' ? (
+          {activeId === 'students' && user.role === 'admin' ? (
+            <AdminStudents apiRequest={apiRequest} />
+          ) : activeModule.id === 'campusfix' ? (
             <CampusFix user={user} apiRequest={apiRequest} />
           ) : activeModule.id === 'classscout' ? (
             <ClassScout user={user} apiRequest={apiRequest} />
@@ -490,6 +699,10 @@ export default function App() {
 
   if (!user) {
     return <AuthScreen onSuccess={setUser} />;
+  }
+
+  if (user.role === 'student' && !user.college_id) {
+    return <CollegeSelectScreen user={user} onSelected={setUser} onLogout={handleLogout} />;
   }
 
   return <Dashboard user={user} onLogout={handleLogout} />;

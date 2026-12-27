@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, CheckSquare, Megaphone, PlusCircle, Square, Trash2 } from 'lucide-react';
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const SUBJECTS = [
+  'Data Structures',
+  'Database Systems',
+  'Operating Systems',
+  'Computer Networks',
+  'Linear Algebra',
+  'Software Engineering',
+  'Web Technologies',
+  'Other',
+];
 const ITEM_TYPES = [
   { value: 'assignment', label: 'Assignment' },
   { value: 'exam', label: 'Exam Date' },
@@ -12,8 +22,10 @@ export default function StudySync({ user, apiRequest }) {
   const [announcements, setAnnouncements] = useState([]);
   const [slots, setSlots] = useState([]);
   const [items, setItems] = useState([]);
+  const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
   const [annTitle, setAnnTitle] = useState('');
   const [annMessage, setAnnMessage] = useState('');
@@ -21,26 +33,36 @@ export default function StudySync({ user, apiRequest }) {
   const [day, setDay] = useState(DAYS[0]);
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('10:30');
-  const [subject, setSubject] = useState('');
-  const [room, setRoom] = useState('');
+  const [subjectChoice, setSubjectChoice] = useState(SUBJECTS[0]);
+  const [customSubject, setCustomSubject] = useState('');
+  const [roomChoice, setRoomChoice] = useState('');
+  const [customRoom, setCustomRoom] = useState('');
 
   const [itemType, setItemType] = useState('assignment');
   const [itemTitle, setItemTitle] = useState('');
-  const [itemSubject, setItemSubject] = useState('');
+  const [itemSubjectChoice, setItemSubjectChoice] = useState(SUBJECTS[0]);
+  const [customItemSubject, setCustomItemSubject] = useState('');
   const [dueDate, setDueDate] = useState('2027-01-10');
 
   async function loadAll() {
     setLoading(true);
     setError('');
     try {
-      const [annRes, ttRes, itemsRes] = await Promise.all([
+      const [annRes, ttRes, itemsRes, rmRes] = await Promise.all([
         apiRequest('/api/announcements'),
         apiRequest('/api/studysync/timetable'),
         apiRequest('/api/studysync/items'),
+        apiRequest('/api/rooms'),
       ]);
       setAnnouncements(annRes.announcements);
       setSlots(ttRes.slots);
       setItems(itemsRes.items);
+      setRooms(rmRes.rooms);
+      if (rmRes.rooms.length > 0 && !roomChoice) {
+        setRoomChoice(rmRes.rooms[0].name);
+      } else if (rmRes.rooms.length === 0 && !roomChoice) {
+        setRoomChoice('Other');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -55,14 +77,16 @@ export default function StudySync({ user, apiRequest }) {
   async function handlePostAnnouncement(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
     try {
       const data = await apiRequest('/api/announcements', {
         method: 'POST',
-        body: JSON.stringify({ title: annTitle, message: annMessage }),
+        body: JSON.stringify({ title: annTitle.trim(), message: annMessage.trim() }),
       });
       setAnnouncements((prev) => [data.announcement, ...prev]);
       setAnnTitle('');
       setAnnMessage('');
+      setSuccess('Announcement posted!');
     } catch (err) {
       setError(err.message);
     }
@@ -70,9 +94,11 @@ export default function StudySync({ user, apiRequest }) {
 
   async function handleDeleteAnnouncement(id) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/announcements/${id}`, { method: 'DELETE' });
       setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+      setSuccess('Announcement deleted.');
     } catch (err) {
       setError(err.message);
     }
@@ -81,14 +107,28 @@ export default function StudySync({ user, apiRequest }) {
   async function handleAddSlot(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
+    const finalSubject = subjectChoice === 'Other' ? customSubject.trim() : subjectChoice;
+    const finalRoom = roomChoice === 'Other' ? customRoom.trim() : roomChoice;
+
+    if (!finalSubject) {
+      setError('Please enter a subject.');
+      return;
+    }
+    if (startTime >= endTime) {
+      setError('End time must be after start time.');
+      return;
+    }
+
     try {
       const data = await apiRequest('/api/studysync/timetable', {
         method: 'POST',
-        body: JSON.stringify({ day, startTime, endTime, subject, room }),
+        body: JSON.stringify({ day, startTime, endTime, subject: finalSubject, room: finalRoom }),
       });
       setSlots((prev) => [...prev, data.slot]);
-      setSubject('');
-      setRoom('');
+      setCustomSubject('');
+      setCustomRoom('');
+      setSuccess('Class added to your timetable!');
     } catch (err) {
       setError(err.message);
     }
@@ -96,9 +136,11 @@ export default function StudySync({ user, apiRequest }) {
 
   async function handleDeleteSlot(id) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/studysync/timetable/${id}`, { method: 'DELETE' });
       setSlots((prev) => prev.filter((s) => s.id !== id));
+      setSuccess('Timetable class removed.');
     } catch (err) {
       setError(err.message);
     }
@@ -107,14 +149,24 @@ export default function StudySync({ user, apiRequest }) {
   async function handleAddItem(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
+    const finalSubject =
+      itemSubjectChoice === 'Other' ? customItemSubject.trim() : itemSubjectChoice;
+
     try {
       const data = await apiRequest('/api/studysync/items', {
         method: 'POST',
-        body: JSON.stringify({ itemType, title: itemTitle, subject: itemSubject, dueDate }),
+        body: JSON.stringify({
+          itemType,
+          title: itemTitle.trim(),
+          subject: finalSubject,
+          dueDate,
+        }),
       });
       setItems((prev) => [data.item, ...prev]);
       setItemTitle('');
-      setItemSubject('');
+      setCustomItemSubject('');
+      setSuccess('Study item added!');
     } catch (err) {
       setError(err.message);
     }
@@ -135,9 +187,11 @@ export default function StudySync({ user, apiRequest }) {
 
   async function handleDeleteItem(id) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/studysync/items/${id}`, { method: 'DELETE' });
       setItems((prev) => prev.filter((i) => i.id !== id));
+      setSuccess('Study item removed.');
     } catch (err) {
       setError(err.message);
     }
@@ -150,6 +204,11 @@ export default function StudySync({ user, apiRequest }) {
           {error}
         </div>
       )}
+      {success && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-700">
+          {success}
+        </div>
+      )}
 
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4">
         <div className="flex items-center gap-2">
@@ -159,22 +218,28 @@ export default function StudySync({ user, apiRequest }) {
 
         {user.role === 'admin' && (
           <form onSubmit={handlePostAnnouncement} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <input
-              type="text"
-              required
-              value={annTitle}
-              onChange={(e) => setAnnTitle(e.target.value)}
-              placeholder="Announcement title"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <input
-              type="text"
-              required
-              value={annMessage}
-              onChange={(e) => setAnnMessage(e.target.value)}
-              placeholder="Announcement message..."
-              className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Title *</label>
+              <input
+                type="text"
+                required
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Announcement title"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Message *</label>
+              <input
+                type="text"
+                required
+                value={annMessage}
+                onChange={(e) => setAnnMessage(e.target.value)}
+                placeholder="Announcement message..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
             <div className="sm:col-span-3 flex justify-end">
               <button
                 type="submit"
@@ -220,63 +285,122 @@ export default function StudySync({ user, apiRequest }) {
       </section>
 
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="h-5 w-5 text-indigo-600" />
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">My Private Timetable</h3>
-              <p className="text-xs text-slate-500">Visible only to your account</p>
-            </div>
+        <div className="flex items-center gap-2">
+          <CalendarClock className="h-5 w-5 text-indigo-600" />
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">My Private Timetable</h3>
+            <p className="text-xs text-slate-500">Visible only to your account</p>
           </div>
         </div>
 
-        <form onSubmit={handleAddSlot} className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-          <select
-            value={day}
-            onChange={(e) => setDay(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-          >
-            {DAYS.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-          <input
-            type="time"
-            required
-            value={startTime}
-            onChange={(e) => setStartTime(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            type="time"
-            required
-            value={endTime}
-            onChange={(e) => setEndTime(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            type="text"
-            required
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            placeholder="Subject"
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            type="text"
-            value={room}
-            onChange={(e) => setRoom(e.target.value)}
-            placeholder="Room (opt)"
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800 transition"
-          >
-            Add Class
-          </button>
+        <form onSubmit={handleAddSlot} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Day</label>
+            <select
+              value={day}
+              onChange={(e) => setDay(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              {DAYS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Start Time</label>
+            <input
+              type="time"
+              required
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">End Time</label>
+            <input
+              type="time"
+              required
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+            <select
+              value={subjectChoice}
+              onChange={(e) => setSubjectChoice(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              {SUBJECTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Room</label>
+            <select
+              value={roomChoice}
+              onChange={(e) => setRoomChoice(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              {rooms.map((r) => (
+                <option key={r.id} value={r.name}>
+                  {r.name}
+                </option>
+              ))}
+              <option value="Other">Other</option>
+            </select>
+          </div>
+
+          <div className="flex items-end">
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800 transition"
+            >
+              Add Class
+            </button>
+          </div>
+
+          {subjectChoice === 'Other' && (
+            <div className="sm:col-span-3">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Specify Subject *
+              </label>
+              <input
+                type="text"
+                required
+                value={customSubject}
+                onChange={(e) => setCustomSubject(e.target.value)}
+                placeholder="Enter subject name..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
+
+          {roomChoice === 'Other' && (
+            <div className="sm:col-span-3">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Specify Room <span className="text-slate-400 font-normal">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={customRoom}
+                onChange={(e) => setCustomRoom(e.target.value)}
+                placeholder="Enter room..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
         </form>
 
         {slots.length === 0 ? (
@@ -319,47 +443,82 @@ export default function StudySync({ user, apiRequest }) {
           </div>
         </div>
 
-        <form onSubmit={handleAddItem} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
-          <select
-            value={itemType}
-            onChange={(e) => setItemType(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-          >
-            {ITEM_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            required
-            value={itemTitle}
-            onChange={(e) => setItemTitle(e.target.value)}
-            placeholder="Title"
-            className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            type="text"
-            value={itemSubject}
-            onChange={(e) => setItemSubject(e.target.value)}
-            placeholder="Subject"
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-          <div className="flex gap-2">
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              className="shrink-0 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"
+        <form onSubmit={handleAddItem} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Type</label>
+            <select
+              value={itemType}
+              onChange={(e) => setItemType(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              Add
-            </button>
+              {ITEM_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
           </div>
+
+          <div className="lg:col-span-2">
+            <label className="block text-xs font-medium text-slate-700 mb-1">Title *</label>
+            <input
+              type="text"
+              required
+              value={itemTitle}
+              onChange={(e) => setItemTitle(e.target.value)}
+              placeholder="e.g. Graph Traversal Lab Report"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+            <select
+              value={itemSubjectChoice}
+              onChange={(e) => setItemSubjectChoice(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              {SUBJECTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Due Date</label>
+            <div className="flex gap-2">
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 transition"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+
+          {itemSubjectChoice === 'Other' && (
+            <div className="sm:col-span-2 lg:col-span-5">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Specify Subject *
+              </label>
+              <input
+                type="text"
+                required
+                value={customItemSubject}
+                onChange={(e) => setCustomItemSubject(e.target.value)}
+                placeholder="Enter subject name..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
         </form>
 
         {items.length === 0 ? (

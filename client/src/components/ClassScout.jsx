@@ -2,6 +2,15 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Calendar, Check, Search, Users, X } from 'lucide-react';
 
 const FACILITIES = ['Projector', 'AC', 'Computers', 'Lab Benches', 'Whiteboard', 'Audio System'];
+const FLOORS = ['First Floor', 'Second Floor', 'Third Floor'];
+const PURPOSES = [
+  'Club Meeting',
+  'Study Group',
+  'Workshop / Seminar',
+  'Project Presentation',
+  'Extra Class',
+  'Other',
+];
 
 const AVAILABILITY_STYLES = {
   Available: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -20,21 +29,26 @@ export default function ClassScout({ user, apiRequest }) {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
   const [search, setSearch] = useState('');
+  const [floor, setFloor] = useState('');
   const [minCapacity, setMinCapacity] = useState('');
   const [facility, setFacility] = useState('');
   const [availability, setAvailability] = useState('');
 
   const [requestingRoom, setRequestingRoom] = useState(null);
-  const [purpose, setPurpose] = useState('');
+  const [purposeChoice, setPurposeChoice] = useState(PURPOSES[0]);
+  const [customPurpose, setCustomPurpose] = useState('');
   const [requestedDate, setRequestedDate] = useState('2026-12-28');
-  const [timeSlot, setTimeSlot] = useState('10:00 - 12:00');
+  const [startTime, setStartTime] = useState('10:00');
+  const [endTime, setEndTime] = useState('12:00');
   const [submitting, setSubmitting] = useState(false);
 
   async function loadRooms() {
     const params = new URLSearchParams();
     if (search.trim()) params.set('search', search.trim());
+    if (floor) params.set('floor', floor);
     if (minCapacity) params.set('minCapacity', minCapacity);
     if (facility) params.set('facility', facility);
     if (availability) params.set('availability', availability);
@@ -72,12 +86,14 @@ export default function ClassScout({ user, apiRequest }) {
 
   async function handleAvailabilityChange(roomId, newAvailability) {
     setError('');
+    setSuccess('');
     try {
       const data = await apiRequest(`/api/rooms/${roomId}/availability`, {
         method: 'PATCH',
         body: JSON.stringify({ availability: newAvailability }),
       });
       setRooms((prev) => prev.map((r) => (r.id === roomId ? data.room : r)));
+      setSuccess(`Updated ${data.room.name} to ${newAvailability}.`);
     } catch (err) {
       setError(err.message);
     }
@@ -87,20 +103,34 @@ export default function ClassScout({ user, apiRequest }) {
     e.preventDefault();
     if (!requestingRoom) return;
     setError('');
+    setSuccess('');
+
+    const finalPurpose =
+      purposeChoice === 'Other' ? customPurpose.trim() : purposeChoice;
+    if (!finalPurpose) {
+      setError('Please enter the purpose for requesting this room.');
+      return;
+    }
+    if (startTime >= endTime) {
+      setError('End time must be after start time.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const data = await apiRequest('/api/room-requests', {
         method: 'POST',
         body: JSON.stringify({
           roomId: requestingRoom.id,
-          purpose,
+          purpose: finalPurpose,
           requestedDate,
-          timeSlot,
+          timeSlot: `${startTime} - ${endTime}`,
         }),
       });
       setRequests((prev) => [data.request, ...prev]);
+      setSuccess(`Room request submitted for ${requestingRoom.name}.`);
       setRequestingRoom(null);
-      setPurpose('');
+      setCustomPurpose('');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -110,12 +140,14 @@ export default function ClassScout({ user, apiRequest }) {
 
   async function handleRequestStatus(requestId, status) {
     setError('');
+    setSuccess('');
     try {
       const data = await apiRequest(`/api/room-requests/${requestId}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
       setRequests((prev) => prev.map((r) => (r.id === requestId ? data.request : r)));
+      setSuccess(`Room request ${status.toLowerCase()}.`);
     } catch (err) {
       setError(err.message);
     }
@@ -128,9 +160,17 @@ export default function ClassScout({ user, apiRequest }) {
           {error}
         </div>
       )}
+      {success && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-700">
+          {success}
+        </div>
+      )}
 
       <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs">
-        <form onSubmit={handleFilterSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <form
+          onSubmit={handleFilterSubmit}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3"
+        >
           <div className="lg:col-span-2 relative">
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -141,6 +181,19 @@ export default function ClassScout({ user, apiRequest }) {
               className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
+
+          <select
+            value={floor}
+            onChange={(e) => setFloor(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="">All Floors</option>
+            {FLOORS.map((fl) => (
+              <option key={fl} value={fl}>
+                {fl}
+              </option>
+            ))}
+          </select>
 
           <input
             type="number"
@@ -193,7 +246,8 @@ export default function ClassScout({ user, apiRequest }) {
                 Request {requestingRoom.name}
               </h3>
               <p className="text-xs text-slate-600">
-                {requestingRoom.building} • Capacity {requestingRoom.capacity}
+                {requestingRoom.building} • {requestingRoom.floor || 'First Floor'} • Capacity{' '}
+                {requestingRoom.capacity}
               </p>
             </div>
             <button
@@ -205,18 +259,38 @@ export default function ClassScout({ user, apiRequest }) {
             </button>
           </div>
 
-          <form onSubmit={handleRequestSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-3">
+          <form onSubmit={handleRequestSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Purpose</label>
-              <input
-                type="text"
-                required
-                value={purpose}
-                onChange={(e) => setPurpose(e.target.value)}
-                placeholder="e.g. Robotics Club Workshop"
+              <select
+                value={purposeChoice}
+                onChange={(e) => setPurposeChoice(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+              >
+                {PURPOSES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
             </div>
+
+            {purposeChoice === 'Other' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Specify Purpose *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customPurpose}
+                  onChange={(e) => setCustomPurpose(e.target.value)}
+                  placeholder="Enter purpose..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Date</label>
               <input
@@ -227,22 +301,35 @@ export default function ClassScout({ user, apiRequest }) {
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Time Slot</label>
-              <input
-                type="text"
-                required
-                value={timeSlot}
-                onChange={(e) => setTimeSlot(e.target.value)}
-                placeholder="10:00 - 12:00"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Start Time</label>
+                <input
+                  type="time"
+                  required
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">End Time</label>
+                <input
+                  type="time"
+                  required
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
             </div>
-            <div className="flex items-end">
+
+            <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-lg bg-indigo-600 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
+                className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
               >
                 {submitting ? 'Sending...' : 'Submit Request'}
               </button>
@@ -271,7 +358,7 @@ export default function ClassScout({ user, apiRequest }) {
                   <div>
                     <h4 className="text-base font-semibold text-slate-900">{room.name}</h4>
                     <p className="text-xs text-slate-500">
-                      {room.building} • {room.type}
+                      {room.building} • {room.floor || 'First Floor'} • {room.type}
                     </p>
                   </div>
                   <span

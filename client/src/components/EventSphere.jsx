@@ -5,8 +5,10 @@ const EVENT_CATEGORIES = ['Tech', 'Cultural', 'Workshop', 'Sports', 'Academic'];
 
 export default function EventSphere({ user, apiRequest }) {
   const [events, setEvents] = useState([]);
+  const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
   const [tab, setTab] = useState('all');
 
   const [editingId, setEditingId] = useState(null);
@@ -14,7 +16,8 @@ export default function EventSphere({ user, apiRequest }) {
   const [eventDate, setEventDate] = useState('2027-01-25');
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('12:00');
-  const [venue, setVenue] = useState('');
+  const [venueChoice, setVenueChoice] = useState('');
+  const [customVenue, setCustomVenue] = useState('');
   const [category, setCategory] = useState(EVENT_CATEGORIES[0]);
   const [description, setDescription] = useState('');
   const [updateNote, setUpdateNote] = useState('');
@@ -24,8 +27,17 @@ export default function EventSphere({ user, apiRequest }) {
     setLoading(true);
     setError('');
     try {
-      const data = await apiRequest('/api/events');
-      setEvents(data.events);
+      const [evRes, rmRes] = await Promise.all([
+        apiRequest('/api/events'),
+        apiRequest('/api/rooms'),
+      ]);
+      setEvents(evRes.events);
+      setRooms(rmRes.rooms);
+      if (rmRes.rooms.length > 0 && !venueChoice) {
+        setVenueChoice(rmRes.rooms[0].name);
+      } else if (rmRes.rooms.length === 0 && !venueChoice) {
+        setVenueChoice('Other');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -43,7 +55,8 @@ export default function EventSphere({ user, apiRequest }) {
     setEventDate('2027-01-25');
     setStartTime('10:00');
     setEndTime('12:00');
-    setVenue('');
+    setVenueChoice(rooms.length > 0 ? rooms[0].name : 'Other');
+    setCustomVenue('');
     setCategory(EVENT_CATEGORIES[0]);
     setDescription('');
     setUpdateNote('');
@@ -55,7 +68,14 @@ export default function EventSphere({ user, apiRequest }) {
     setEventDate(ev.event_date);
     setStartTime(ev.start_time || '10:00');
     setEndTime(ev.end_time || '12:00');
-    setVenue(ev.venue);
+    const inRooms = rooms.some((r) => r.name === ev.venue);
+    if (inRooms) {
+      setVenueChoice(ev.venue);
+      setCustomVenue('');
+    } else {
+      setVenueChoice('Other');
+      setCustomVenue(ev.venue);
+    }
     setCategory(ev.category);
     setDescription(ev.description);
     setUpdateNote(ev.update_note || '');
@@ -64,19 +84,42 @@ export default function EventSphere({ user, apiRequest }) {
   async function handleSaveEvent(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
+
+    const finalVenue = venueChoice === 'Other' ? customVenue.trim() : venueChoice;
+    if (!finalVenue) {
+      setError('Please enter a venue.');
+      return;
+    }
+    if (startTime >= endTime) {
+      setError('End time must be after start time.');
+      return;
+    }
+
     setSaving(true);
     try {
-      const payload = { title, eventDate, startTime, endTime, venue, category, description, updateNote };
+      const payload = {
+        title: title.trim(),
+        eventDate,
+        startTime,
+        endTime,
+        venue: finalVenue,
+        category,
+        description: description.trim(),
+        updateNote: updateNote.trim(),
+      };
       if (editingId) {
         await apiRequest(`/api/events/${editingId}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        setSuccess('Event updated successfully!');
       } else {
         await apiRequest('/api/events', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        setSuccess('Event published successfully!');
       }
       resetForm();
       await loadEvents();
@@ -89,9 +132,11 @@ export default function EventSphere({ user, apiRequest }) {
 
   async function handleDelete(id) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/events/${id}`, { method: 'DELETE' });
       setEvents((prev) => prev.filter((e) => e.id !== id));
+      setSuccess('Event deleted.');
     } catch (err) {
       setError(err.message);
     }
@@ -99,10 +144,16 @@ export default function EventSphere({ user, apiRequest }) {
 
   async function toggleRegistration(ev) {
     setError('');
+    setSuccess('');
     try {
       await apiRequest(`/api/events/${ev.id}/register`, {
         method: ev.is_registered ? 'DELETE' : 'POST',
       });
+      setSuccess(
+        ev.is_registered
+          ? `Cancelled registration for ${ev.title}.`
+          : `Registered for ${ev.title}!`
+      );
       await loadEvents();
     } catch (err) {
       setError(err.message);
@@ -116,6 +167,11 @@ export default function EventSphere({ user, apiRequest }) {
       {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-700">
+          {success}
         </div>
       )}
 
@@ -141,7 +197,7 @@ export default function EventSphere({ user, apiRequest }) {
 
           <form onSubmit={handleSaveEvent} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Event Title</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Event Title *</label>
               <input
                 type="text"
                 required
@@ -168,7 +224,7 @@ export default function EventSphere({ user, apiRequest }) {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Date</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Date *</label>
               <input
                 type="date"
                 required
@@ -180,7 +236,7 @@ export default function EventSphere({ user, apiRequest }) {
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Start Time</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Start Time *</label>
                 <input
                   type="time"
                   required
@@ -190,7 +246,7 @@ export default function EventSphere({ user, apiRequest }) {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">End Time</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">End Time *</label>
                 <input
                   type="time"
                   required
@@ -203,18 +259,38 @@ export default function EventSphere({ user, apiRequest }) {
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">Venue</label>
-              <input
-                type="text"
-                required
-                value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-                placeholder="e.g. Seminar Hall A"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+              <select
+                value={venueChoice}
+                onChange={(e) => setVenueChoice(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                {rooms.map((r) => (
+                  <option key={r.id} value={r.name}>
+                    {r.name}
+                  </option>
+                ))}
+                <option value="Other">Other</option>
+              </select>
             </div>
 
+            {venueChoice === 'Other' && (
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Specify Venue *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customVenue}
+                  onChange={(e) => setCustomVenue(e.target.value)}
+                  placeholder="e.g. Main Auditorium"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
             <div className="sm:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Description *</label>
               <textarea
                 required
                 rows={2}

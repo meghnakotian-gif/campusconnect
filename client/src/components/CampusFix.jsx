@@ -1,14 +1,47 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Clock, PlusCircle, ThumbsUp } from 'lucide-react';
 
-const CATEGORIES = [
-  'Electrical',
-  'Wi-Fi / IT',
-  'Plumbing',
-  'Furniture',
-  'Lab Equipment',
-  'Other',
-];
+const CATEGORY_PROBLEMS = {
+  Electrical: [
+    'Fan not working',
+    'Light not working',
+    'Switch or socket damaged',
+    'Projector not powering on',
+    'Other',
+  ],
+  'Wi-Fi / IT': [
+    'No Wi-Fi signal',
+    'Slow internet speed',
+    'Projector HDMI / display issue',
+    'System not booting',
+    'Other',
+  ],
+  Plumbing: [
+    'Leaking tap',
+    'Blocked sink / drain',
+    'Water cooler not working',
+    'Restroom flush issue',
+    'Other',
+  ],
+  Furniture: [
+    'Broken chair / desk',
+    'Damaged door / lock',
+    'Whiteboard / podium damaged',
+    'Window latch broken',
+    'Other',
+  ],
+  'Lab Equipment': [
+    'Oscilloscope / meter faulty',
+    'Workstation hardware issue',
+    'Power supply bench faulty',
+    'Safety equipment missing',
+    'Other',
+  ],
+  Other: ['Other'],
+};
+
+const CATEGORIES = Object.keys(CATEGORY_PROBLEMS);
+const FLOORS = ['First Floor', 'Second Floor', 'Third Floor'];
 
 const STATUS_STYLES = {
   Pending: 'bg-amber-50 text-amber-700 border-amber-200',
@@ -27,12 +60,19 @@ export default function CampusFix({ user, apiRequest }) {
   const [rooms, setRooms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
   const [category, setCategory] = useState(CATEGORIES[0]);
+  const [floor, setFloor] = useState(FLOORS[0]);
   const [selectedRoomId, setSelectedRoomId] = useState('');
   const [customLocation, setCustomLocation] = useState('');
+  const [problem, setProblem] = useState(CATEGORY_PROBLEMS[CATEGORIES[0]][0]);
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const floorRooms = rooms.filter((r) => r.floor === floor);
+  const problemOptions = CATEGORY_PROBLEMS[category] || ['Other'];
+  const needsCustomDescription = problem === 'Other' || category === 'Other';
 
   async function loadData() {
     setLoading(true);
@@ -44,8 +84,15 @@ export default function CampusFix({ user, apiRequest }) {
       ]);
       setIssues(issuesRes.issues);
       setRooms(roomsRes.rooms);
-      if (roomsRes.rooms.length > 0 && !selectedRoomId) {
+      const firstFloorRooms = roomsRes.rooms.filter((r) => r.floor === FLOORS[0]);
+      if (firstFloorRooms.length > 0) {
+        setSelectedRoomId(String(firstFloorRooms[0].id));
+      } else if (roomsRes.rooms.length > 0) {
+        setFloor(roomsRes.rooms[0].floor || FLOORS[0]);
         setSelectedRoomId(String(roomsRes.rooms[0].id));
+      } else {
+        setFloor('custom');
+        setSelectedRoomId('custom');
       }
     } catch (err) {
       setError(err.message);
@@ -58,17 +105,50 @@ export default function CampusFix({ user, apiRequest }) {
     loadData();
   }, []);
 
+  function handleCategoryChange(nextCat) {
+    setCategory(nextCat);
+    const opts = CATEGORY_PROBLEMS[nextCat] || ['Other'];
+    setProblem(opts[0]);
+  }
+
+  function handleFloorChange(nextFloor) {
+    setFloor(nextFloor);
+    if (nextFloor === 'custom') {
+      setSelectedRoomId('custom');
+      return;
+    }
+    const matching = rooms.filter((r) => r.floor === nextFloor);
+    setSelectedRoomId(matching.length > 0 ? String(matching[0].id) : 'custom');
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    setSuccess('');
+
+    if (floor === 'custom' && !customLocation.trim()) {
+      setError('Please enter the custom location.');
+      return;
+    }
+    if (needsCustomDescription && !description.trim()) {
+      setError('Please describe the problem.');
+      return;
+    }
+
+    const finalDescription = needsCustomDescription
+      ? description.trim()
+      : description.trim()
+        ? `${problem}: ${description.trim()}`
+        : problem;
+
     setSubmitting(true);
     try {
-      const isCustom = selectedRoomId === 'custom';
+      const isCustom = floor === 'custom' || selectedRoomId === 'custom';
       const payload = {
         category,
         roomId: isCustom ? null : Number(selectedRoomId),
-        location: isCustom ? customLocation : '',
-        description,
+        location: isCustom ? customLocation.trim() : '',
+        description: finalDescription,
       };
       const data = await apiRequest('/api/issues', {
         method: 'POST',
@@ -77,6 +157,7 @@ export default function CampusFix({ user, apiRequest }) {
       setIssues((prev) => [data.issue, ...prev]);
       setDescription('');
       setCustomLocation('');
+      setSuccess('Issue reported successfully! You can track its status below.');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -86,12 +167,14 @@ export default function CampusFix({ user, apiRequest }) {
 
   async function handleStatusChange(issueId, newStatus) {
     setError('');
+    setSuccess('');
     try {
       const data = await apiRequest(`/api/issues/${issueId}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: newStatus }),
       });
       setIssues((prev) => prev.map((item) => (item.id === issueId ? data.issue : item)));
+      setSuccess(`Issue status updated to ${newStatus}.`);
     } catch (err) {
       setError(err.message);
     }
@@ -99,18 +182,20 @@ export default function CampusFix({ user, apiRequest }) {
 
   async function handleMeToo(issueId) {
     setError('');
+    setSuccess('');
     try {
       const data = await apiRequest(`/api/issues/${issueId}/support`, {
         method: 'POST',
       });
       setIssues((prev) => prev.map((item) => (item.id === issueId ? data.issue : item)));
+      setSuccess('Support recorded! Issue priority has been updated.');
     } catch (err) {
       setError(err.message);
     }
   }
 
   const matchingUnresolved =
-    selectedRoomId && selectedRoomId !== 'custom'
+    floor !== 'custom' && selectedRoomId && selectedRoomId !== 'custom'
       ? issues.find(
           (i) =>
             i.room_id === Number(selectedRoomId) &&
@@ -126,6 +211,11 @@ export default function CampusFix({ user, apiRequest }) {
           {error}
         </div>
       )}
+      {success && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-700">
+          {success}
+        </div>
+      )}
 
       {user.role === 'student' && (
         <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs">
@@ -136,10 +226,10 @@ export default function CampusFix({ user, apiRequest }) {
 
           <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Category</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">1. Category</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => handleCategoryChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 {CATEGORIES.map((cat) => (
@@ -151,27 +241,25 @@ export default function CampusFix({ user, apiRequest }) {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Room / Location
-              </label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">2. Floor</label>
               <select
-                value={selectedRoomId}
-                onChange={(e) => setSelectedRoomId(e.target.value)}
+                value={floor}
+                onChange={(e) => handleFloorChange(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                {rooms.map((room) => (
-                  <option key={room.id} value={String(room.id)}>
-                    {room.name} ({room.building})
+                {FLOORS.map((fl) => (
+                  <option key={fl} value={fl}>
+                    {fl}
                   </option>
                 ))}
                 <option value="custom">Other / Custom Location</option>
               </select>
             </div>
 
-            {selectedRoomId === 'custom' && (
-              <div className="sm:col-span-2">
+            {floor === 'custom' ? (
+              <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">
-                  Custom Location
+                  3. Custom Location *
                 </label>
                 <input
                   type="text"
@@ -182,16 +270,55 @@ export default function CampusFix({ user, apiRequest }) {
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
+            ) : (
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">3. Room</label>
+                <select
+                  value={selectedRoomId}
+                  onChange={(e) => setSelectedRoomId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {floorRooms.map((room) => (
+                    <option key={room.id} value={String(room.id)}>
+                      {room.name} ({room.building})
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
 
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">4. Problem</label>
+              <select
+                value={problem}
+                onChange={(e) => setProblem(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                {problemOptions.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="sm:col-span-2">
-              <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                Details{' '}
+                <span className="text-slate-400 font-normal">
+                  {needsCustomDescription ? '(required)' : '(optional)'}
+                </span>
+              </label>
               <textarea
-                required
-                rows={3}
+                required={needsCustomDescription}
+                rows={2}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe the problem clearly..."
+                placeholder={
+                  needsCustomDescription
+                    ? 'Please describe the issue...'
+                    : 'Optional extra details (bench number, severity, etc.)...'
+                }
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -200,7 +327,9 @@ export default function CampusFix({ user, apiRequest }) {
               {matchingUnresolved && (
                 <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="text-xs text-amber-900">
-                    <strong>Similar unresolved issue exists:</strong> "{matchingUnresolved.description}" ({matchingUnresolved.supporter_count} {matchingUnresolved.supporter_count === 1 ? 'supporter' : 'supporters'})
+                    <strong>Similar unresolved issue exists:</strong> "{matchingUnresolved.description}" (
+                    {matchingUnresolved.supporter_count}{' '}
+                    {matchingUnresolved.supporter_count === 1 ? 'supporter' : 'supporters'})
                   </div>
                   <button
                     type="button"
@@ -231,12 +360,12 @@ export default function CampusFix({ user, apiRequest }) {
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              {user.role === 'admin' ? 'All Reported Campus Issues' : 'My Reported Issues'}
+              {user.role === 'admin' ? 'All Reported Campus Issues' : 'Campus Issues'}
             </h3>
             <p className="text-xs text-slate-500">
               {user.role === 'admin'
                 ? 'Update issue status as maintenance progresses.'
-                : 'Track live resolution status for your reports.'}
+                : 'Track resolution status or support existing issues with "Me Too".'}
             </p>
           </div>
           <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
@@ -285,9 +414,7 @@ export default function CampusFix({ user, apiRequest }) {
                   </div>
                   <p className="text-sm text-slate-600">{issue.description}</p>
                   <div className="text-xs text-slate-400">
-                    {user.role === 'admin' && (
-                      <span>Reported by {issue.reporter_name} • </span>
-                    )}
+                    {user.role === 'admin' && <span>Reported by {issue.reporter_name} • </span>}
                     {new Date(issue.created_at).toLocaleString()}
                   </div>
                 </div>
