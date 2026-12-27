@@ -55,14 +55,9 @@ College students and administrators often rely on disconnected spreadsheets, not
 
 ## How to Install and Run from a Fresh Clone
 ```bash
-# 1. Clone the repository
-git clone <your-repo-url>
-cd campusconnect
-
-# 2. Install dependencies for root, server, and client
-npm run install:all
-
-# 3. Start both server (port 5000) and client (port 5173)
+npm install
+npm --prefix server install
+npm --prefix client install
 npm run dev
 ```
 Open `http://localhost:5173` in your browser. Sample data and demo accounts are seeded automatically on first run.
